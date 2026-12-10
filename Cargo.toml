@@ -32,6 +32,7 @@ windows = { version = "0.58", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dxgi",
 ] }
 bytemuck = { version = "1.21", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -44,6 +45,8 @@ rfd = { version = "0.15", default-features = false }
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic", "directml", "half"] }
+half = "2.4"
 
 [dev-dependencies]
 naga = { version = "31", features = ["wgsl-in"] }

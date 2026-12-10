@@ -284,6 +284,46 @@ pub enum SnapshotFormat {
     Jpeg,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundEngine {
+    #[default]
+    Auto,
+    DirectMl,
+    Cpu,
+    ClassicChromaKey,
+    MockDemo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskSyncMode {
+    #[default]
+    SyncExact,
+    AsyncLatest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundOutputMode {
+    #[default]
+    SolidColor,
+    DualMaskMp4,
+    SideBySideMatte,
+    Image,
+    Blur,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundPreviewMode {
+    #[default]
+    MatchOutput,
+    MaskOnly,
+    MaskOverlay,
+    CleanVideo,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -595,6 +635,72 @@ impl Default for SnapshotConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackgroundConfig {
+    pub enabled: bool,
+    pub engine: BackgroundEngine,
+    pub directml_device_id: i32,
+    pub ai_dir: Option<PathBuf>,
+    pub model_filename: Option<String>,
+    pub rvm_downsample_ratio: f32,
+    pub use_rvm_foreground: bool,
+    pub apply_to_preview: bool,
+    pub apply_to_recording: bool,
+    pub recording_sync_mode: MaskSyncMode,
+
+    // Output & preview mode
+    pub output_mode: BackgroundOutputMode,
+    pub preview_mode: BackgroundPreviewMode,
+    pub solid_color_rgb: [u8; 3],
+    pub background_image_path: Option<PathBuf>,
+    pub blur_radius: u32,
+
+    // Mask refinement
+    pub threshold: f32,
+    pub softness: f32,
+    pub edge_shift_px: i32,
+    pub temporal_smoothing: f32,
+    pub invert_mask: bool,
+
+    // Classic Chroma Key (no AI)
+    pub chroma_key_rgb: [u8; 3],
+    pub chroma_similarity: f32,
+    pub chroma_smoothness: f32,
+    pub chroma_spill_reduction: f32,
+}
+
+impl Default for BackgroundConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            engine: BackgroundEngine::Auto,
+            directml_device_id: 0,
+            ai_dir: None,
+            model_filename: None,
+            rvm_downsample_ratio: 0.375,
+            use_rvm_foreground: true,
+            apply_to_preview: true,
+            apply_to_recording: true,
+            recording_sync_mode: MaskSyncMode::SyncExact,
+            output_mode: BackgroundOutputMode::SolidColor,
+            preview_mode: BackgroundPreviewMode::MatchOutput,
+            solid_color_rgb: [0, 255, 0],
+            background_image_path: None,
+            blur_radius: 15,
+            threshold: 0.50,
+            softness: 0.12,
+            edge_shift_px: 0,
+            temporal_smoothing: 0.0,
+            invert_mask: false,
+            chroma_key_rgb: [0, 177, 64],
+            chroma_similarity: 0.22,
+            chroma_smoothness: 0.08,
+            chroma_spill_reduction: 0.50,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
@@ -605,6 +711,7 @@ pub struct AppConfig {
     pub audio: AudioConfig,
     pub recording: RecordingConfig,
     pub snapshot: SnapshotConfig,
+    pub background: BackgroundConfig,
     pub hotkeys: HotkeysConfig,
 }
 
@@ -704,6 +811,47 @@ impl AppConfig {
         self.snapshot.jpeg_quality = self.snapshot.jpeg_quality.clamp(1, 100);
         if self.snapshot.output_dir.as_os_str().is_empty() {
             self.snapshot.output_dir = self.recording.output_dir.clone();
+        }
+
+        // [background]
+        self.background.directml_device_id = self.background.directml_device_id.clamp(0, 64);
+        self.background.rvm_downsample_ratio =
+            clamp_finite(self.background.rvm_downsample_ratio, 0.125, 1.0, 0.375);
+        self.background.blur_radius = self.background.blur_radius.clamp(3, 45);
+        self.background.threshold = clamp_finite(self.background.threshold, 0.0, 1.0, 0.50);
+        self.background.softness = clamp_finite(self.background.softness, 0.0, 1.0, 0.12);
+        self.background.edge_shift_px = self.background.edge_shift_px.clamp(-8, 8);
+        self.background.temporal_smoothing =
+            clamp_finite(self.background.temporal_smoothing, 0.0, 0.95, 0.0);
+        self.background.chroma_similarity =
+            clamp_finite(self.background.chroma_similarity, 0.01, 1.0, 0.22);
+        self.background.chroma_smoothness =
+            clamp_finite(self.background.chroma_smoothness, 0.0, 1.0, 0.08);
+        self.background.chroma_spill_reduction =
+            clamp_finite(self.background.chroma_spill_reduction, 0.0, 1.0, 0.50);
+        if self
+            .background
+            .ai_dir
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+        {
+            self.background.ai_dir = None;
+        }
+        if self
+            .background
+            .model_filename
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            self.background.model_filename = None;
+        }
+        if self
+            .background
+            .background_image_path
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+        {
+            self.background.background_image_path = None;
         }
 
         // [hotkeys]
@@ -991,5 +1139,46 @@ mod tests {
         assert_eq!(cfg.video.preferred_height, Some(480));
         assert_eq!(cfg.image.crop_left, 12);
         assert_eq!(cfg.view.aspect_ratio, AspectRatioOverride::Ratio4x3);
+    }
+
+    #[test]
+    fn background_toml_roundtrip_legacy_compat_and_clamping() {
+        // Legacy TOML without [background] section must parse cleanly with defaults
+        let legacy_toml = r#"
+[general]
+language = "es"
+ui_scale = 1.25
+"#;
+        let parsed_legacy = AppConfig::from_toml_str(legacy_toml).expect("parse legacy TOML");
+        assert_eq!(parsed_legacy.general.language, Language::Es);
+        assert_eq!(parsed_legacy.background, BackgroundConfig::default());
+        assert_eq!(parsed_legacy.hotkeys.toggle_background_mask, "Ctrl+B");
+
+        // Roundtrip custom background settings + clamping
+        let mut cfg = AppConfig::default();
+        cfg.background.enabled = true;
+        cfg.background.engine = BackgroundEngine::DirectMl;
+        cfg.background.directml_device_id = 1;
+        cfg.background.output_mode = BackgroundOutputMode::DualMaskMp4;
+        cfg.background.preview_mode = BackgroundPreviewMode::MaskOverlay;
+        cfg.background.solid_color_rgb = [255, 0, 255];
+        cfg.background.rvm_downsample_ratio = 5.0; // out of range -> clamp to 1.0
+        cfg.background.blur_radius = 999; // out of range -> clamp to 45
+        cfg.background.edge_shift_px = -20; // out of range -> clamp to -8
+        cfg.background.temporal_smoothing = 0.99; // -> clamp to 0.95
+        cfg.background.threshold = f32::NAN; // -> reset to 0.50
+        cfg.background.chroma_similarity = 0.0; // -> clamp to 0.01
+        cfg.validate_and_clamp();
+
+        assert_eq!(cfg.background.rvm_downsample_ratio, 1.0);
+        assert_eq!(cfg.background.blur_radius, 45);
+        assert_eq!(cfg.background.edge_shift_px, -8);
+        assert_eq!(cfg.background.temporal_smoothing, 0.95);
+        assert_eq!(cfg.background.threshold, 0.50);
+        assert_eq!(cfg.background.chroma_similarity, 0.01);
+
+        let toml_str = cfg.to_toml_string().expect("serialize");
+        let reparsed = AppConfig::from_toml_str(&toml_str).expect("reparse");
+        assert_eq!(cfg, reparsed);
     }
 }

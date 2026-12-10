@@ -6,7 +6,7 @@ pub fn nv12_stride(width: u32) -> usize {
 }
 
 #[inline]
-fn rgb_to_yuv_bt709_limited(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+pub fn rgb_to_yuv_bt709_limited(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     let rf = r as f32;
     let gf = g as f32;
     let bf = b as f32;
