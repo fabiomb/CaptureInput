@@ -1,5 +1,6 @@
 # Rust / Cargo build outputs
 /target/
+/dist/
 **/*.rs.bk
 
 # Loose Windows binaries & debug symbols outside target

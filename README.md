@@ -8,8 +8,8 @@ Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
 
 ## Quick Start
 
-1. Download or build `CaptureInput.exe` (`x86_64-pc-windows-msvc`).
-2. Run `CaptureInput.exe` directly from any folder (no installation required).
+1. **Download:** Grab `CaptureInput.exe` (single standalone executable) or `CaptureInput-vX.Y.Z-windows-x64.zip` from the [Latest GitHub Release](https://github.com/fabiomb/CaptureInput/releases/latest) — no installation or external DLLs needed.
+2. Run `CaptureInput.exe` directly from any folder on Windows 10/11 (x64).
 3. Select your **Video** and **Audio** sources from the top toolbar:
    - Matching USB audio inputs are auto-paired automatically via `DEVPKEY_Device_ContainerId` (marked `[Paired]`).
    - Click the speaker icon to toggle live audio monitoring (passthrough).
@@ -111,6 +111,21 @@ dumpbin /dependents target\release\CaptureInput.exe
 .\target\release\CaptureInput.exe --version
 .\target\release\CaptureInput.exe --smoke-test
 ```
+
+### Publishing an Official GitHub Release
+
+Releases are built and published automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) whenever a version tag (`v*`) is pushed (or triggered manually via **Actions → Release → Run workflow**):
+
+```powershell
+# 1. Ensure Cargo.toml version matches the tag (e.g. 0.1.0 -> v0.1.0)
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions will run `cargo fmt --check`, `cargo clippy`, `cargo test`, `cargo build --release`, `dumpbin /dependents`, `--smoke-test`, and publish the release with:
+- `CaptureInput.exe` (standalone single-file binary)
+- `CaptureInput-v0.1.0-windows-x64.zip` (binary + `README.md` + `LICENSE`)
+- `SHA256SUMS.txt`
 
 ---
 

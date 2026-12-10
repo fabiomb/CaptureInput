@@ -9,14 +9,19 @@ use capture_input::win_com::MfSessionGuard;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const FFPROBE_PATH: &str = r"C:\Program Files\ffmpeg\bin\ffprobe.exe";
+const FFPROBE_DEFAULT_PATH: &str = r"C:\Program Files\ffmpeg\bin\ffprobe.exe";
+
+fn resolve_ffprobe() -> PathBuf {
+    let default = PathBuf::from(FFPROBE_DEFAULT_PATH);
+    if default.exists() {
+        return default;
+    }
+    PathBuf::from("ffprobe")
+}
 
 fn run_ffprobe_json(mp4_path: &Path) -> String {
-    assert!(
-        Path::new(FFPROBE_PATH).exists(),
-        "ffprobe.exe not found at {FFPROBE_PATH}"
-    );
-    let output = Command::new(FFPROBE_PATH)
+    let ffprobe = resolve_ffprobe();
+    let output = Command::new(&ffprobe)
         .args([
             "-v",
             "quiet",
@@ -27,7 +32,7 @@ fn run_ffprobe_json(mp4_path: &Path) -> String {
         ])
         .arg(mp4_path)
         .output()
-        .expect("execute ffprobe");
+        .unwrap_or_else(|e| panic!("execute ffprobe ({}): {e}", ffprobe.display()));
     assert!(
         output.status.success(),
         "ffprobe failed on {:?}: {}",

@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Leave empty to use v<Cargo.toml version>."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows-x64:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $crateVer = $Matches[1]
+          } else {
+            throw "Could not parse version from Cargo.toml"
+          }
+
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag }}" -ne "") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "v$crateVer"
+          }
+
+          if ($tag -ne "v$crateVer" -and -not $tag.StartsWith("v$crateVer-")) {
+            Write-Warning "Release tag '$tag' differs from Cargo.toml version 'v$crateVer'"
+          }
+
+          $isPrerelease = ($tag -match '-').ToString().ToLowerInvariant()
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "crate_version=$crateVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Configure MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install FFmpeg (ffprobe for MP4 integration tests)
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Verify formatting and Clippy
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run full test suite
+        run: cargo test --locked
+
+      - name: Build portable release binary
+        run: cargo build --release --locked
+
+      - name: Verify zero external DLL dependencies
+        shell: pwsh
+        run: |
+          $deps = dumpbin /dependents target\release\CaptureInput.exe | Out-String
+          Write-Output $deps
+          if ($deps -match 'vcruntime|msvcp|avcodec|avformat|avutil') {
+            throw "Unexpected external DLL dependency detected in CaptureInput.exe!"
+          }
+
+      - name: Run release binary smoke tests
+        shell: pwsh
+        run: |
+          $ver = & .\target\release\CaptureInput.exe --version | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "--version exited with $LASTEXITCODE" }
+          Write-Output $ver
+
+          $smoke = & .\target\release\CaptureInput.exe --smoke-test | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "--smoke-test exited with $LASTEXITCODE" }
+          Write-Output $smoke
+
+      - name: Package release artifacts and SHA256SUMS
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\CaptureInput.exe dist\CaptureInput.exe
+
+          $staging = "dist\stage"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item target\release\CaptureInput.exe "$staging\CaptureInput.exe"
+          Copy-Item README.md "$staging\README.md"
+          Copy-Item LICENSE "$staging\LICENSE"
+
+          $zipName = "CaptureInput-${{ steps.meta.outputs.tag }}-windows-x64.zip"
+          Compress-Archive -Path "$staging\*" -DestinationPath "dist\$zipName" -Force
+          Remove-Item -Recurse -Force $staging
+
+          $exeHash = (Get-FileHash dist\CaptureInput.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash "dist\$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$exeHash  CaptureInput.exe"
+            "$zipHash  $zipName"
+          ) | Out-File -FilePath dist\SHA256SUMS.txt -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: CaptureInput ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            dist/CaptureInput.exe
+            dist/CaptureInput-${{ steps.meta.outputs.tag }}-windows-x64.zip
+            dist/SHA256SUMS.txt
