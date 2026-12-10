@@ -1,0 +1,171 @@
+# CaptureInput
+
+A fast, portable, single-executable Windows 10/11 viewer and MP4 recorder for USB HDMI capture cards, UVC webcams, retro consoles, headless servers, BIOS/UEFI outputs, and virtual cameras — built in Rust with native Windows Media Foundation, WASAPI, and `wgpu`.
+
+Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
+
+---
+
+## Quick Start
+
+1. Download or build `CaptureInput.exe` (`x86_64-pc-windows-msvc`).
+2. Run `CaptureInput.exe` directly from any folder (no installation required).
+3. Select your **Video** and **Audio** sources from the top toolbar:
+   - Matching USB audio inputs are auto-paired automatically via `DEVPKEY_Device_ContainerId` (marked `[Paired]`).
+   - Click the speaker icon to toggle live audio monitoring (passthrough).
+4. Use the mouse wheel to zoom centered on the cursor, drag with the left mouse button to pan, or double-click to toggle fullscreen.
+5. Press **`F9`** (or click **REC**) to record standard `.mp4` (`H.264`/`HEVC` + `AAC`), or **`F12`** (**Snap**) to save a PNG/JPEG snapshot.
+6. Open **Settings** (`Ctrl+,`) to configure every video, hardware camera, GPU image, viewport, audio, recording, hotkey, theme, and language (`English` / `Español`) option.
+
+> [!TIP]
+> Want to test all features without a physical capture card? Launch `CaptureInput.exe --demo` to enable an animated SMPTE 1280×720@60fps video pattern and stereo 440/554 Hz audio test source.
+
+---
+
+## Features
+
+| Area | Capabilities |
+| :--- | :--- |
+| **Portable Single Binary** | Statically linked MSVC CRT (`+crt-static`). Depends exclusively on native Windows OS DLLs (`mfplat.dll`, `mfreadwrite.dll`, `dxgi.dll`, `cfgmgr32.dll`, `avrt.dll`, etc.). |
+| **Video Capture & Resilience** | Media Foundation (`IMFSourceReader`) with USB hot-plug detection (`CM_Register_Notification`), live mode/resolution transition handling (`MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED`, e.g. BIOS → OS boot), signal-loss watchdog, and automatic reconnection. |
+| **Hardware Camera Controls** | Live `IAMVideoProcAmp` (brightness, contrast, hue, saturation, sharpness, gamma, white balance, gain, etc.) and `IAMCameraControl` (exposure, focus, zoom, pan, tilt, roll, iris) with per-device profiles preserving Auto flags. |
+| **GPU Viewport (`wgpu` + WGSL)** | Native `NV12` / `YUY2` / `BGRA` / `RGBA` GPU shaders, `Fit` / `Fill` / `Stretch` / `1:1` / `Integer` scaling, aspect ratio overrides (`4:3`, `16:9`, `16:10`, `5:4`, `3:2`, `Custom`), `Bilinear` / `Nearest` / `Sharp Bilinear` filters, `0°/90°/180°/270°` rotation, H/V flip, pixel crop, deinterlacing (`Bob TFF/BFF`, `Blend`), `BT.601`/`BT.709`/`BT.2020` color spaces, and software color grading. |
+| **Audio & VU Meter (WASAPI)** | Event-driven MMCSS `"Pro Audio"` capture, low-latency lock-free SPSC ring-buffer monitor passthrough with drift control, input gain (`-24..+24 dB`), force mono, A/V sync offset (`-500..+500 ms`), and 60 fps stereo L/R VU & Peak Meter with dBFS scale, peak hold/decay, and clickable `CLIP` LED. |
+| **MP4 Recording & Snapshots** | Native `IMFSinkWriter` (`H.264` or `HEVC`) with automatic Hardware → Software encoder fallback, `CBR`/`VBR`/`Quality` rate control, `AAC` audio (`44.1`/`48 kHz`, `96`/`128`/`160`/`192 kbps`), duration/size limits, filename templates, and PNG/JPEG snapshots. |
+| **UI & Localization** | Clean UI mode (`H`), Fullscreen with pointer-idle auto-hide, Always-on-Top (`Ctrl+T`), technical OSD (`F3`), Dark / Light / High-Contrast themes, adjustable UI scale (`0.75–1.50`), and live **English (`en`)** / **Español (`es`)** switching. |
+
+---
+
+## CLI Options
+
+| Flag | Description |
+| :--- | :--- |
+| `--demo` | Adds and selects an animated SMPTE video pattern (`NV12`/`YUY2`/`RGBA`) and stereo sine wave audio source for testing without hardware. |
+| `--config <path>` | Uses an alternate `CaptureInput.toml` configuration file path. |
+| `--log` | Writes diagnostic logs to `CaptureInput.log` next to the executable. |
+| `--smoke-test` | Initializes config, Media Foundation (`MFStartup`), device enumeration, USB hotplug watcher, and core structures, prints status, and exits with code `0` without opening a window. |
+| `--version`, `-V` | Prints the application version and exits with code `0`. |
+
+---
+
+## Default Hotkeys
+
+All hotkeys can be rebound interactively from **Settings → General → Hotkeys**.
+
+| Action | Default Binding | Action | Default Binding |
+| :--- | :--- | :--- | :--- |
+| Toggle Fullscreen | `F11` | Zoom In / Out | `Ctrl+Plus` / `Ctrl+Minus` |
+| Toggle Clean UI (hide bars) | `H` | Reset Zoom | `Ctrl+0` |
+| Start / Stop Recording | `F9` | Toggle Always-on-Top | `Ctrl+T` |
+| Take Snapshot | `F12` | Open / Close Settings | `Ctrl+Comma` |
+| Mute Monitor Output | `M` | Toggle Technical OSD | `F3` |
+| Quick Switch Video 1–9 | `Ctrl+1` .. `Ctrl+9` | | |
+
+---
+
+## Portable Configuration (`CaptureInput.toml`)
+
+CaptureInput stores all settings in `CaptureInput.toml` using the following resolution order:
+
+1. Path passed via `--config <path>`
+2. `CaptureInput.toml` in the same directory as `CaptureInput.exe` (when `[general].portable_config = true` and the directory is writable)
+3. Fallback to `%APPDATA%\CaptureInput\CaptureInput.toml`
+
+Recorded MP4s and snapshots default to `./Recordings` next to `CaptureInput.exe` if writable, or `%USERPROFILE%\Videos\CaptureInput` otherwise.
+
+Filename templates support `{device}`, `{yyyy-MM-dd_HH-mm-ss}`, `{yyyy}`, `{MM}`, `{dd}`, `{HH}`, `{mm}`, `{ss}`, `{width}`, `{height}`, and `{fps}`, with automatic Windows filename sanitization and collision numbering (`_001`, `_002`, ...).
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- **OS:** Windows 10 or Windows 11 (x64)
+- **Rust:** Stable toolchain (`stable-x86_64-pc-windows-msvc`, Edition 2024)
+- **C++ Build Tools:** Visual Studio 2022 (MSVC v143+ linker & Windows 10/11 SDK)
+- **Optional (integration tests only):** `ffprobe.exe` installed at `C:\Program Files\ffmpeg\bin\ffprobe.exe` to run `tests/recorder_integration.rs` MP4 container validation (never required at runtime).
+
+### Build & Verify Commands
+
+Open **x64 Native Tools Command Prompt for VS 2022** (or load `vcvars64.bat` before running Cargo in PowerShell):
+
+```powershell
+# Initialize MSVC environment in PowerShell (adjust path if using BuildTools)
+cmd /c '"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" && powershell'
+
+# Format & lint checks
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+
+# Run unit tests + shader validation + device enum smoke + ffprobe MP4 integration tests
+cargo test
+
+# Build portable release executable (target\release\CaptureInput.exe)
+cargo build --release
+
+# Verify zero external DLL dependencies
+dumpbin /dependents target\release\CaptureInput.exe
+
+# Run release binary smoke test
+.\target\release\CaptureInput.exe --version
+.\target\release\CaptureInput.exe --smoke-test
+```
+
+---
+
+## Project Structure
+
+```text
+src/
+├── main.rs                 # CLI parsing, logging, eframe launch
+├── lib.rs                  # Public module exports for integration tests
+├── app.rs                  # CaptureInputApp state, hotkeys, threads, clean shutdown
+├── win_com.rs              # COM MTA and Media Foundation RAII guards
+├── hotplug.rs              # USB arrival/removal watcher (CM_Register_Notification)
+├── config/
+│   ├── mod.rs              # AppConfig, DeviceProfile, TOML load/save, clamping
+│   └── hotkeys.rs          # HotkeyCombo parsing, formatting, and matching
+├── video/
+│   ├── mod.rs              # VideoFrame, VideoMode, LatestFrameSlot, hardware control types
+│   ├── mf_enum.rs          # MFEnumDeviceSources, ContainerId, mode inspection
+│   ├── mf_controls.rs      # IAMVideoProcAmp and IAMCameraControl bridge
+│   ├── mf_capture.rs       # IMFSourceReader thread, watchdog, auto-reconnect
+│   ├── convert.rs          # CPU pixel converters (YUY2/UYVY/BGRA/RGB24 <-> NV12/RGB)
+│   └── mock.rs             # Animated SMPTE test pattern source (--demo)
+├── audio/
+│   ├── mod.rs              # Auto-pairing (ContainerId + name heuristic) & resampler
+│   ├── wasapi_enum.rs      # WASAPI eCapture/eRender enumeration & ContainerId
+│   ├── wasapi_capture.rs   # Event-driven MMCSS capture thread
+│   ├── wasapi_monitor.rs   # Lock-free SPSC ringbuf passthrough with drift control
+│   ├── meter.rs            # Atomic RMS/Peak dBFS engine, peak hold, decay, clip flag
+│   └── mock.rs             # Calibrated stereo sine source (--demo)
+├── render/
+│   ├── mod.rs              # wgpu textures, uniform buffer, egui_wgpu PaintCallback
+│   ├── viewport.rs         # Scale modes, aspect override, rotation, zoom-to-cursor, pan
+│   └── video.wgsl          # WGSL shader (YUV->RGB, deinterlace, sharp bilinear, color)
+├── recorder/
+│   ├── mod.rs              # RecorderController, monotonic A/V sync, size/duration limits
+│   ├── mf_sink.rs          # IMFSinkWriter (H.264/HEVC + AAC) with HW->SW fallback
+│   ├── filename.rs         # Template expansion and Windows path sanitization
+│   └── snapshot.rs         # PNG and JPEG snapshot export
+└── ui/
+    ├── mod.rs              # UI action dispatch and settings tab enum
+    ├── icons.rs            # Vector icons rendered via egui::Painter
+    ├── toolbar.rs          # Top source/monitor/zoom/record toolbar
+    ├── statusbar.rs        # Bottom VU meter and stream telemetry bar
+    ├── vu_meter.rs         # 60 fps stereo dBFS meter widget with clickable CLIP LED
+    ├── settings_panel.rs   # 6-tab settings panel (100% of config parameters)
+    └── i18n.rs             # Typed English (en) / Spanish (es) dictionary
+
+tests/
+├── device_enum_smoke.rs    # Real MF/WASAPI enumeration and symbolic_link open check
+├── recorder_integration.rs # Real MP4 A/V + video-only ffprobe & snapshot checks
+└── shader_validation.rs    # Static WGSL validation via naga
+```
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full license text.
