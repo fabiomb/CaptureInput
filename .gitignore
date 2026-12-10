@@ -1,0 +1,19 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Loose Windows binaries & debug symbols outside target
+*.exe
+*.pdb
+
+# Local runtime config, logs, and captures
+CaptureInput.toml
+*.log
+/Recordings/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
