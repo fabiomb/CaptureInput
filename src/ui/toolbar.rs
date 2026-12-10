@@ -3,8 +3,9 @@ use crate::config::{AppConfig, AudioInputMode, ScaleMode};
 use crate::recorder::RecorderStats;
 use crate::ui::UiActions;
 use crate::ui::i18n::tr;
+use crate::ui::icons::{IconKind, icon_button};
 use crate::video::VideoDeviceInfo;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32};
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_toolbar(
@@ -56,7 +57,10 @@ pub fn draw_toolbar(
                 });
         });
 
-        if ui.button("🔄").on_hover_text(s.refresh).clicked() {
+        if icon_button(ui, IconKind::Refresh, None, false, None, None)
+            .on_hover_text(s.refresh)
+            .clicked()
+        {
             actions.refresh_devices = true;
         }
 
@@ -137,16 +141,24 @@ pub fn draw_toolbar(
             });
 
         // Monitor toggle + volume
-        let mon_icon = if !cfg.audio.monitor_enabled {
-            "🔇"
-        } else if cfg.audio.monitor_muted {
-            "🔈"
+        let mon_icon = if !cfg.audio.monitor_enabled || cfg.audio.monitor_muted {
+            IconKind::SpeakerMuted
+        } else if cfg.audio.monitor_volume < 0.5 {
+            IconKind::SpeakerLow
         } else {
-            "🔊"
+            IconKind::SpeakerOn
         };
-        let mon_btn = egui::Button::new(mon_icon)
-            .selected(cfg.audio.monitor_enabled && !cfg.audio.monitor_muted);
-        if ui.add(mon_btn).on_hover_text(s.monitor).clicked() {
+        if icon_button(
+            ui,
+            mon_icon,
+            None,
+            cfg.audio.monitor_enabled && !cfg.audio.monitor_muted,
+            None,
+            None,
+        )
+        .on_hover_text(s.monitor)
+        .clicked()
+        {
             actions.toggle_monitor = true;
         }
         if cfg.audio.monitor_enabled {
@@ -196,27 +208,46 @@ pub fn draw_toolbar(
 
         ui.separator();
 
-        if ui
-            .selectable_label(cfg.view.always_on_top, format!("📌 {}", s.always_on_top))
-            .clicked()
+        if icon_button(
+            ui,
+            IconKind::Pin,
+            Some(s.always_on_top),
+            cfg.view.always_on_top,
+            None,
+            None,
+        )
+        .clicked()
         {
             actions.toggle_always_on_top = true;
         }
-        if ui
-            .selectable_label(is_fullscreen, format!("⛶ {}", s.fullscreen))
-            .clicked()
+        if icon_button(
+            ui,
+            IconKind::Fullscreen,
+            Some(s.fullscreen),
+            is_fullscreen,
+            None,
+            None,
+        )
+        .clicked()
         {
             actions.toggle_fullscreen = true;
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let settings_btn =
-                egui::Button::new(format!("⚙ {}", s.settings)).selected(settings_open);
-            if ui.add(settings_btn).clicked() {
+            if icon_button(
+                ui,
+                IconKind::Gear,
+                Some(s.settings),
+                settings_open,
+                None,
+                None,
+            )
+            .clicked()
+            {
                 actions.toggle_settings = true;
             }
 
-            if ui.button(format!("📷 {}", s.snap)).clicked() {
+            if icon_button(ui, IconKind::Camera, Some(s.snap), false, None, None).clicked() {
                 actions.take_snapshot = true;
             }
 
@@ -227,24 +258,37 @@ pub fn draw_toolbar(
                 let ss = secs % 60;
                 // Subtle pulse at 1Hz
                 let pulse = (ui.ctx().input(|i| i.time) * 2.0).sin() > 0.0;
-                let dot = if pulse { "●" } else { "○" };
-                let label = RichText::new(format!("{dot} {} {hh:02}:{mm:02}:{ss:02}", s.stop))
-                    .color(Color32::WHITE)
-                    .strong();
-                let rec_btn = egui::Button::new(label).fill(Color32::from_rgb(195, 32, 32));
-                if ui.add(rec_btn).clicked() {
+                let rec_icon = if pulse {
+                    IconKind::StopSquare
+                } else {
+                    IconKind::RecRing
+                };
+                let label = format!("{} {hh:02}:{mm:02}:{ss:02}", s.stop);
+                if icon_button(
+                    ui,
+                    rec_icon,
+                    Some(&label),
+                    true,
+                    Some(Color32::from_rgb(195, 32, 32)),
+                    Some(Color32::WHITE),
+                )
+                .clicked()
+                {
                     actions.toggle_recording = true;
                 }
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(250));
-            } else {
-                let label = RichText::new(format!("● {}", s.rec))
-                    .color(Color32::WHITE)
-                    .strong();
-                let rec_btn = egui::Button::new(label).fill(Color32::from_rgb(150, 28, 28));
-                if ui.add(rec_btn).clicked() {
-                    actions.toggle_recording = true;
-                }
+            } else if icon_button(
+                ui,
+                IconKind::RecDot,
+                Some(s.rec),
+                false,
+                Some(Color32::from_rgb(150, 28, 28)),
+                Some(Color32::WHITE),
+            )
+            .clicked()
+            {
+                actions.toggle_recording = true;
             }
         });
     });

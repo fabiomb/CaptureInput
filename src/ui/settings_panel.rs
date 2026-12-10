@@ -8,6 +8,7 @@ use crate::config::{
     VideoCodec, VideoConfig, ViewConfig,
 };
 use crate::ui::i18n::{Strings, tr};
+use crate::ui::icons::{IconKind, icon_button};
 use crate::ui::{SettingsTab, UiActions};
 use crate::video::{HardwareControlKind, HardwareControlState, VideoDeviceInfo, VideoMode};
 use eframe::egui::{self, Color32};
@@ -473,7 +474,10 @@ fn draw_hw_control_row(
                 actions.set_hw_control = Some((c.kind, val, false));
             }
         });
-        if ui.small_button("↺").on_hover_text(s.reset).clicked() {
+        if icon_button(ui, IconKind::Reset, None, false, None, None)
+            .on_hover_text(s.reset)
+            .clicked()
+        {
             actions.set_hw_control = Some((c.kind, c.default, c.supports_auto));
         }
     });
@@ -1718,7 +1722,10 @@ fn slider_with_reset(
         if ui.add(egui::Slider::new(val, range)).changed() {
             actions.save_config_now = true;
         }
-        if ui.small_button("↺").on_hover_text(reset_lbl).clicked() {
+        if icon_button(ui, IconKind::Reset, None, false, None, None)
+            .on_hover_text(reset_lbl)
+            .clicked()
+        {
             *val = default;
             actions.save_config_now = true;
         }
