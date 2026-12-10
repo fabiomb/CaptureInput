@@ -1,6 +1,5 @@
 use capture_input::audio::AudioPacket;
-use capture_input::audio::meter::{AudioMeterAtomics, MeterSettings};
-use capture_input::audio::mock::MockAudioCapture;
+use capture_input::audio::mock::generate_sine_packet;
 use capture_input::config::{
     BackgroundConfig, BackgroundEngine, BackgroundOutputMode, EncoderMode, MaskSyncMode,
     RecordingConfig, VideoCodec,
@@ -8,14 +7,13 @@ use capture_input::config::{
 use capture_input::recorder::{BackgroundRecorderContext, RecorderController};
 use capture_input::segmentation::mock::MockSegmentationBackend;
 use capture_input::segmentation::worker::SegmentationWorker;
-use capture_input::video::mock::MockVideoCapture;
-use capture_input::video::{CaptureStatus, LatestFrameSlot, PixelFormat, VideoFrame};
+use capture_input::video::mock::generate_smpte_frame;
+use capture_input::video::{PixelFormat, VideoFrame};
 use crossbeam_channel::Sender;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FFPROBE_DEFAULT_PATH: &str = r"C:\Program Files\ffmpeg\bin\ffprobe.exe";
 
@@ -82,52 +80,24 @@ fn record_mock_session(
     dir: &Path,
     template: &str,
     bg_cfg: BackgroundConfig,
-    duration_ms: u64,
+    num_frames: u64,
 ) -> (PathBuf, Option<PathBuf>, u64) {
     let rec_cfg = RecordingConfig {
         output_dir: dir.to_path_buf(),
         filename_template: template.to_string(),
         video_codec: VideoCodec::H264,
-        encoder_mode: EncoderMode::AutoHardware,
+        encoder_mode: EncoderMode::Software,
         include_audio: true,
+        frame_queue_capacity: (num_frames as usize).clamp(60, 240),
         ..Default::default()
     };
 
-    let frame_slot = Arc::new(LatestFrameSlot::new());
-    let video_status = Arc::new(Mutex::new(CaptureStatus::Stopped));
     let rec_video_tx: Arc<Mutex<Option<Sender<Arc<VideoFrame>>>>> = Arc::new(Mutex::new(None));
     let rec_audio_tx: Arc<Mutex<Option<Sender<AudioPacket>>>> = Arc::new(Mutex::new(None));
-
-    let meter_atomics = Arc::new(AudioMeterAtomics::new(-60.0));
-    let meter_settings = Arc::new(Mutex::new(MeterSettings::default()));
-    let gain_db = Arc::new(Mutex::new(0.0));
-    let muted = Arc::new(AtomicBool::new(false));
-    let force_mono = Arc::new(AtomicBool::new(false));
-    let monitor_prod = Arc::new(Mutex::new(None));
 
     let worker = Arc::new(SegmentationWorker::from_backend(Box::new(
         MockSegmentationBackend::default(),
     )));
-
-    let mut video_cap = MockVideoCapture::start(
-        1280,
-        720,
-        30,
-        PixelFormat::Nv12,
-        Arc::clone(&frame_slot),
-        Arc::clone(&video_status),
-        Arc::clone(&rec_video_tx),
-    );
-    let mut audio_cap = MockAudioCapture::start(
-        48000,
-        meter_atomics,
-        meter_settings,
-        gain_db,
-        muted,
-        force_mono,
-        Arc::clone(&rec_audio_tx),
-        monitor_prod,
-    );
 
     let bg_ctx = BackgroundRecorderContext {
         config: bg_cfg,
@@ -151,11 +121,32 @@ fn record_mock_session(
     )
     .expect("start RecorderController with background");
 
-    std::thread::sleep(Duration::from_millis(duration_ms));
+    let base_t = Instant::now() - Duration::from_secs(3);
+    let template_frame = generate_smpte_frame(1280, 720, PixelFormat::Nv12, 1, 0);
+
+    // Feed deterministic 30fps video frames
+    if let Some(v_tx) = rec_video_tx.lock().unwrap().clone() {
+        for i in 0..num_frames {
+            let mut f = template_frame.clone();
+            f.sequence = i + 1;
+            f.timestamp_hns = (i as i64) * (10_000_000 / 30);
+            f.captured_at = base_t + Duration::from_micros(i * 33_333);
+            v_tx.send(Arc::new(f)).expect("send video frame");
+        }
+    }
+
+    // Feed matching audio (20ms chunks at 48kHz covering full video duration)
+    let total_audio_chunks = (num_frames * 1000 / 30) / 20;
+    let mut cursor = 0u64;
+    if let Some(a_tx) = rec_audio_tx.lock().unwrap().clone() {
+        for i in 0..total_audio_chunks {
+            let mut pkt = generate_sine_packet(48000, 960, 440.0, 554.37, 0.25, &mut cursor);
+            pkt.captured_at = base_t + Duration::from_millis(i * 20);
+            a_tx.send(pkt).expect("send audio packet");
+        }
+    }
 
     recorder.stop();
-    video_cap.stop();
-    audio_cap.stop();
 
     let stats = recorder.stats.lock().unwrap().clone();
     assert!(
@@ -163,9 +154,9 @@ fn record_mock_session(
         "unexpected recorder error: {:?}",
         stats.last_error
     );
-    assert!(
-        stats.frames_written >= 20,
-        "frames={}",
+    assert_eq!(
+        stats.frames_written, num_frames,
+        "expected {num_frames} frames written, got {}",
         stats.frames_written
     );
 
@@ -189,7 +180,7 @@ fn solid_color_green_screen_recording_validates_with_ffprobe() {
         ..Default::default()
     };
 
-    let (mp4_path, mask_path, _) = record_mock_session(&dir, "solid_green.mp4", bg_cfg, 1900);
+    let (mp4_path, mask_path, _) = record_mock_session(&dir, "solid_green.mp4", bg_cfg, 45);
     assert!(mask_path.is_none());
     assert!(mp4_path.exists());
 
@@ -214,7 +205,7 @@ fn dual_mask_mp4_recording_produces_synced_main_and_mask_files() {
         ..Default::default()
     };
 
-    let (mp4_path, mask_path, _) = record_mock_session(&dir, "dual_take.mp4", bg_cfg, 1900);
+    let (mp4_path, mask_path, _) = record_mock_session(&dir, "dual_take.mp4", bg_cfg, 45);
     let mask_mp4 = mask_path.expect("mask_output_path must be Some");
     assert!(mp4_path.exists(), "main mp4 missing");
     assert!(mask_mp4.exists(), "mask mp4 missing");
@@ -251,6 +242,7 @@ fn dual_mask_mp4_recording_produces_synced_main_and_mask_files() {
         main_frames, mask_frames,
         "DualMaskMp4 main ({main_frames}) and mask ({mask_frames}) frame counts must match"
     );
+    assert_eq!(main_frames, 45);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -267,7 +259,7 @@ fn side_by_side_matte_recording_validates_2x_width_with_ffprobe() {
         ..Default::default()
     };
 
-    let (mp4_path, mask_path, _) = record_mock_session(&dir, "sbs_matte.mp4", bg_cfg, 1900);
+    let (mp4_path, mask_path, _) = record_mock_session(&dir, "sbs_matte.mp4", bg_cfg, 45);
     assert!(mask_path.is_none());
     assert!(mp4_path.exists());
 
