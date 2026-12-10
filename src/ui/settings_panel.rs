@@ -52,6 +52,7 @@ pub fn draw_settings_panel(
             (SettingsTab::Recording, s.tab_recording),
             (SettingsTab::Background, s.tab_background),
             (SettingsTab::General, s.tab_general),
+            (SettingsTab::About, s.tab_about),
         ] {
             if ui
                 .selectable_label(state.active_tab == tab, label)
@@ -99,6 +100,7 @@ pub fn draw_settings_panel(
                 actions,
             ),
             SettingsTab::General => draw_tab_general(ui, s, state, cfg, actions),
+            SettingsTab::About => draw_tab_about(ui, s),
         });
 }
 
@@ -2276,4 +2278,42 @@ fn draw_tab_background(
     {
         actions.save_config_now = true;
     }
+}
+
+fn draw_tab_about(ui: &mut egui::Ui, s: &Strings) {
+    ui.heading(s.tab_about);
+    ui.add_space(8.0);
+
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.heading(format!("CaptureInput v{}", env!("CARGO_PKG_VERSION")));
+        ui.add_space(4.0);
+        ui.label(s.about_description);
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        egui::Grid::new("about_info_grid")
+            .num_columns(2)
+            .spacing([14.0, 6.0])
+            .show(ui, |ui| {
+                ui.strong(s.about_author);
+                ui.label("Fabio Baccaglioni");
+                ui.end_row();
+
+                ui.strong(s.about_website);
+                ui.hyperlink_to("www.fabio.com.ar", "https://www.fabio.com.ar");
+                ui.end_row();
+
+                ui.strong(s.about_license);
+                ui.label("GNU GPL v3.0 or later (GPL-3.0-or-later)");
+                ui.end_row();
+
+                ui.strong(s.about_repository);
+                ui.hyperlink_to(
+                    "github.com/fabiomb/CaptureInput",
+                    "https://github.com/fabiomb/CaptureInput",
+                );
+                ui.end_row();
+            });
+    });
 }

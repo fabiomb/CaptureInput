@@ -40,6 +40,14 @@ pub struct Strings {
     pub tab_recording: &'static str,
     pub tab_background: &'static str,
     pub tab_general: &'static str,
+    pub tab_about: &'static str,
+
+    // About tab
+    pub about_description: &'static str,
+    pub about_author: &'static str,
+    pub about_website: &'static str,
+    pub about_license: &'static str,
+    pub about_repository: &'static str,
 
     // Background tab
     pub bg_mask_btn: &'static str,
@@ -230,6 +238,13 @@ static EN: Strings = Strings {
     tab_recording: "Recording",
     tab_background: "Background",
     tab_general: "General",
+    tab_about: "About",
+
+    about_description: "Portable Windows HDMI/UVC capture viewer and MP4 recorder with optional AI background mask.",
+    about_author: "Author",
+    about_website: "Website",
+    about_license: "License",
+    about_repository: "Repository",
 
     bg_mask_btn: "Mask",
     bg_status_ready_dml: "AI Ready — DirectML",
@@ -413,6 +428,13 @@ static ES: Strings = Strings {
     tab_recording: "Grabación",
     tab_background: "Fondo",
     tab_general: "General",
+    tab_about: "Acerca de",
+
+    about_description: "Visor y grabador MP4 portable para capturadoras HDMI/UVC en Windows con máscara de fondo IA opcional.",
+    about_author: "Autor",
+    about_website: "Sitio web",
+    about_license: "Licencia",
+    about_repository: "Repositorio",
 
     bg_mask_btn: "Máscara",
     bg_status_ready_dml: "IA Lista — DirectML",

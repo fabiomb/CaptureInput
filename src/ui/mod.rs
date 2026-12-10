@@ -18,6 +18,7 @@ pub enum SettingsTab {
     Recording,
     Background,
     General,
+    About,
 }
 
 #[derive(Debug, Clone, Default)]
