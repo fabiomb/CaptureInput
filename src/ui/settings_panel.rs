@@ -1,11 +1,15 @@
 use crate::audio::AudioDeviceInfo;
 use crate::config::hotkeys::{HotkeyCombo, HotkeyKey};
 use crate::config::{
-    AppConfig, AspectRatioOverride, AudioConfig, AudioInputMode, ColorRange, ColorSpace,
+    AppConfig, AspectRatioOverride, AudioConfig, AudioInputMode, BackgroundConfig,
+    BackgroundEngine, BackgroundOutputMode, BackgroundPreviewMode, ColorRange, ColorSpace,
     DeinterlaceMode, DoubleClickAction, EncoderMode, GeneralConfig, H264Profile, ImageConfig,
-    Language, MeterPlacement, OsdPosition, PreferredSubtype, RateControl, RecordingConfig,
-    ScaleFilter, ScaleMode, SnapshotConfig, SnapshotFormat, SourceChangeRecordingAction, ThemeMode,
-    VideoCodec, VideoConfig, ViewConfig,
+    Language, MaskSyncMode, MeterPlacement, OsdPosition, PreferredSubtype, RateControl,
+    RecordingConfig, ScaleFilter, ScaleMode, SnapshotConfig, SnapshotFormat,
+    SourceChangeRecordingAction, ThemeMode, VideoCodec, VideoConfig, ViewConfig,
+};
+use crate::segmentation::{
+    AiPackStatus, BackgroundCapabilities, BackgroundEngineState, BenchmarkResult,
 };
 use crate::ui::i18n::{Strings, tr};
 use crate::ui::icons::{IconKind, icon_button};
@@ -31,6 +35,10 @@ pub fn draw_settings_panel(
     audio_input_devices: &[AudioDeviceInfo],
     audio_output_devices: &[AudioDeviceInfo],
     paired_audio_id: Option<&str>,
+    bg_caps: &BackgroundCapabilities,
+    bg_state: &BackgroundEngineState,
+    bg_benchmark: Option<&Result<BenchmarkResult, String>>,
+    bg_benchmark_running: bool,
     actions: &mut UiActions,
 ) {
     let s = tr(cfg.general.language);
@@ -42,6 +50,7 @@ pub fn draw_settings_panel(
             (SettingsTab::View, s.tab_view),
             (SettingsTab::Audio, s.tab_audio),
             (SettingsTab::Recording, s.tab_recording),
+            (SettingsTab::Background, s.tab_background),
             (SettingsTab::General, s.tab_general),
         ] {
             if ui
@@ -79,6 +88,16 @@ pub fn draw_settings_panel(
                 actions,
             ),
             SettingsTab::Recording => draw_tab_recording(ui, s, cfg, actions),
+            SettingsTab::Background => draw_tab_background(
+                ui,
+                s,
+                cfg,
+                bg_caps,
+                bg_state,
+                bg_benchmark,
+                bg_benchmark_running,
+                actions,
+            ),
             SettingsTab::General => draw_tab_general(ui, s, state, cfg, actions),
         });
 }
@@ -1550,6 +1569,15 @@ fn draw_tab_general(
                 ui,
                 state,
                 s.press_key_prompt,
+                "toggle_background_mask",
+                "Toggle Background Mask",
+                &mut cfg.hotkeys.toggle_background_mask,
+                actions,
+            );
+            hotkey_row(
+                ui,
+                state,
+                s.press_key_prompt,
                 "quick_switch_1",
                 "Quick Switch #1",
                 &mut cfg.hotkeys.quick_switch_1,
@@ -1730,4 +1758,522 @@ fn slider_with_reset(
             actions.save_config_now = true;
         }
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tab_background(
+    ui: &mut egui::Ui,
+    s: &Strings,
+    cfg: &mut AppConfig,
+    caps: &BackgroundCapabilities,
+    bg_state: &BackgroundEngineState,
+    benchmark: Option<&Result<BenchmarkResult, String>>,
+    benchmark_running: bool,
+    actions: &mut UiActions,
+) {
+    ui.horizontal(|ui| {
+        ui.heading(s.tab_background);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(s.bg_reset_settings).clicked() {
+                cfg.background = BackgroundConfig::default();
+                actions.reload_background_worker = true;
+                actions.reload_background_image = true;
+                actions.save_config_now = true;
+            }
+        });
+    });
+    ui.add_space(6.0);
+
+    // 1. Hardware & AI Pack Status Card
+    let (dot_color, status_text) = match &caps.status {
+        AiPackStatus::ReadyDirectMl => {
+            let gpu_name = caps
+                .gpu_adapters
+                .iter()
+                .find(|a| a.device_id == cfg.background.directml_device_id)
+                .or_else(|| caps.gpu_adapters.iter().find(|a| !a.is_software))
+                .map(|a| a.name.as_str())
+                .unwrap_or("DirectML");
+            let ms_suffix = if bg_state.active && bg_state.last_inference_ms > 0.0 {
+                format!(" · {:.1} ms/frame", bg_state.last_inference_ms)
+            } else {
+                String::new()
+            };
+            (
+                Color32::from_rgb(65, 200, 95),
+                format!("● {} ({gpu_name}){ms_suffix}", s.bg_status_ready_dml),
+            )
+        }
+        AiPackStatus::ReadyCpuFallback => (
+            Color32::from_rgb(230, 185, 50),
+            format!("● {}", s.bg_status_ready_cpu),
+        ),
+        AiPackStatus::NotInstalled => (
+            Color32::from_gray(165),
+            format!("○ {}", s.bg_status_not_installed),
+        ),
+        AiPackStatus::Error(err) => (Color32::from_rgb(225, 75, 75), format!("● {err}")),
+    };
+
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.colored_label(dot_color, status_text);
+        if let Some(ref err) = bg_state.error {
+            ui.colored_label(Color32::from_rgb(235, 95, 95), err);
+        }
+        if caps.status == AiPackStatus::NotInstalled {
+            ui.small(s.bg_ai_pack_hint);
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(s.bg_open_ai_folder).clicked() {
+                actions.open_ai_folder = true;
+            }
+            if ui.button(s.bg_refresh_models).clicked() {
+                actions.refresh_background_caps = true;
+            }
+            let bench_enabled =
+                !benchmark_running && caps.ort_dll_path.is_some() && !caps.models.is_empty();
+            let bench_label = if benchmark_running {
+                s.bg_benchmark_running
+            } else {
+                s.bg_run_benchmark
+            };
+            if ui
+                .add_enabled(bench_enabled, egui::Button::new(bench_label))
+                .clicked()
+            {
+                actions.run_background_benchmark = true;
+            }
+        });
+        if let Some(bench_res) = benchmark {
+            match bench_res {
+                Ok(r) => {
+                    let gpu_tag = r
+                        .gpu_name
+                        .as_deref()
+                        .map(|g| format!(" ({g})"))
+                        .unwrap_or_default();
+                    ui.small(format!(
+                        "{} · {}{}: {:.2} ms/frame ({:.1} fps)",
+                        r.model_filename, r.provider, gpu_tag, r.avg_ms, r.theoretical_fps
+                    ));
+                }
+                Err(e) => {
+                    ui.colored_label(Color32::from_rgb(235, 95, 95), e);
+                }
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+
+    // 2. Main Switch & Destination
+    if ui
+        .checkbox(
+            &mut cfg.background.enabled,
+            egui::RichText::new(s.bg_enable_mask).strong(),
+        )
+        .changed()
+    {
+        actions.reload_background_worker = true;
+        actions.save_config_now = true;
+    }
+
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut cfg.background.apply_to_preview, s.bg_apply_preview)
+            .changed()
+        {
+            actions.save_config_now = true;
+        }
+        if ui
+            .checkbox(&mut cfg.background.apply_to_recording, s.bg_apply_recording)
+            .changed()
+        {
+            actions.save_config_now = true;
+        }
+    });
+
+    ui.horizontal(|ui| {
+        ui.label(s.bg_recording_sync);
+        egui::ComboBox::from_id_salt("bg_rec_sync")
+            .selected_text(match cfg.background.recording_sync_mode {
+                MaskSyncMode::SyncExact => "SyncExact (0 desync)",
+                MaskSyncMode::AsyncLatest => "AsyncLatest",
+            })
+            .show_ui(ui, |ui| {
+                for (m, lbl) in [
+                    (MaskSyncMode::SyncExact, "SyncExact (0 desync)"),
+                    (MaskSyncMode::AsyncLatest, "AsyncLatest"),
+                ] {
+                    if ui
+                        .selectable_label(cfg.background.recording_sync_mode == m, lbl)
+                        .clicked()
+                    {
+                        cfg.background.recording_sync_mode = m;
+                        actions.save_config_now = true;
+                    }
+                }
+            });
+    });
+
+    ui.separator();
+
+    // 3. Engine & Model
+    let engine_label = |e: BackgroundEngine| -> &'static str {
+        match e {
+            BackgroundEngine::Auto => "Auto (GPU -> CPU)",
+            BackgroundEngine::DirectMl => "DirectML (GPU)",
+            BackgroundEngine::Cpu => "CPU",
+            BackgroundEngine::ClassicChromaKey => "Classic Chroma Key (No AI)",
+            BackgroundEngine::MockDemo => "Demo Silhouette (Mock)",
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.label(s.bg_engine);
+        egui::ComboBox::from_id_salt("bg_engine")
+            .selected_text(engine_label(cfg.background.engine))
+            .width(210.0)
+            .show_ui(ui, |ui| {
+                for e in [
+                    BackgroundEngine::Auto,
+                    BackgroundEngine::DirectMl,
+                    BackgroundEngine::Cpu,
+                    BackgroundEngine::ClassicChromaKey,
+                    BackgroundEngine::MockDemo,
+                ] {
+                    if ui
+                        .selectable_label(cfg.background.engine == e, engine_label(e))
+                        .clicked()
+                    {
+                        cfg.background.engine = e;
+                        actions.reload_background_worker = true;
+                        actions.save_config_now = true;
+                    }
+                }
+            });
+    });
+
+    if matches!(
+        cfg.background.engine,
+        BackgroundEngine::Auto | BackgroundEngine::DirectMl
+    ) && !caps.gpu_adapters.is_empty()
+    {
+        let cur_gpu = caps
+            .gpu_adapters
+            .iter()
+            .find(|a| a.device_id == cfg.background.directml_device_id)
+            .map(|a| a.label())
+            .unwrap_or_else(|| format!("GPU {}", cfg.background.directml_device_id));
+        ui.horizontal(|ui| {
+            ui.label(s.bg_gpu_adapter);
+            egui::ComboBox::from_id_salt("bg_gpu_adapter")
+                .selected_text(cur_gpu)
+                .width(230.0)
+                .show_ui(ui, |ui| {
+                    for adapter in &caps.gpu_adapters {
+                        if ui
+                            .selectable_label(
+                                cfg.background.directml_device_id == adapter.device_id,
+                                adapter.label(),
+                            )
+                            .clicked()
+                        {
+                            cfg.background.directml_device_id = adapter.device_id;
+                            actions.reload_background_worker = true;
+                            actions.save_config_now = true;
+                        }
+                    }
+                });
+        });
+    }
+
+    if matches!(
+        cfg.background.engine,
+        BackgroundEngine::Auto | BackgroundEngine::DirectMl | BackgroundEngine::Cpu
+    ) {
+        let cur_model = cfg
+            .background
+            .model_filename
+            .as_deref()
+            .unwrap_or(s.bg_model_auto)
+            .to_string();
+        ui.horizontal(|ui| {
+            ui.label(s.bg_model_onnx);
+            egui::ComboBox::from_id_salt("bg_model_onnx")
+                .selected_text(cur_model)
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(cfg.background.model_filename.is_none(), s.bg_model_auto)
+                        .clicked()
+                    {
+                        cfg.background.model_filename = None;
+                        actions.reload_background_worker = true;
+                        actions.save_config_now = true;
+                    }
+                    for m in &caps.models {
+                        let lbl = format!("{} {}", m.kind.badge(), m.filename);
+                        let sel =
+                            cfg.background.model_filename.as_deref() == Some(m.filename.as_str());
+                        if ui.selectable_label(sel, lbl).clicked() {
+                            cfg.background.model_filename = Some(m.filename.clone());
+                            actions.reload_background_worker = true;
+                            actions.save_config_now = true;
+                        }
+                    }
+                });
+        });
+
+        slider_with_reset(
+            ui,
+            s.bg_rvm_downsample,
+            &mut cfg.background.rvm_downsample_ratio,
+            0.125..=1.0,
+            0.375,
+            s.reset,
+            actions,
+        );
+        if ui
+            .checkbox(&mut cfg.background.use_rvm_foreground, s.bg_rvm_foreground)
+            .changed()
+        {
+            actions.save_config_now = true;
+        }
+    }
+
+    ui.separator();
+
+    // 4. Output & Preview Mode
+    let output_label = |m: BackgroundOutputMode| -> &'static str {
+        match m {
+            BackgroundOutputMode::SolidColor => "Solid Color (Green Screen)",
+            BackgroundOutputMode::DualMaskMp4 => "Dual MP4 (Video + _mask.mp4)",
+            BackgroundOutputMode::SideBySideMatte => "Side-by-Side Matte (2xW)",
+            BackgroundOutputMode::Image => "Custom Image",
+            BackgroundOutputMode::Blur => "Background Blur",
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.label(s.bg_output_mode);
+        egui::ComboBox::from_id_salt("bg_output_mode")
+            .selected_text(output_label(cfg.background.output_mode))
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for m in [
+                    BackgroundOutputMode::SolidColor,
+                    BackgroundOutputMode::DualMaskMp4,
+                    BackgroundOutputMode::SideBySideMatte,
+                    BackgroundOutputMode::Image,
+                    BackgroundOutputMode::Blur,
+                ] {
+                    if ui
+                        .selectable_label(cfg.background.output_mode == m, output_label(m))
+                        .clicked()
+                    {
+                        cfg.background.output_mode = m;
+                        actions.save_config_now = true;
+                    }
+                }
+            });
+    });
+
+    let preview_label = |m: BackgroundPreviewMode| -> &'static str {
+        match m {
+            BackgroundPreviewMode::MatchOutput => "Match Output",
+            BackgroundPreviewMode::MaskOnly => "Mask Only (B&W)",
+            BackgroundPreviewMode::MaskOverlay => "Mask Overlay (Debug)",
+            BackgroundPreviewMode::CleanVideo => "Original Video",
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.label(s.bg_preview_view);
+        egui::ComboBox::from_id_salt("bg_preview_mode")
+            .selected_text(preview_label(cfg.background.preview_mode))
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for m in [
+                    BackgroundPreviewMode::MatchOutput,
+                    BackgroundPreviewMode::MaskOnly,
+                    BackgroundPreviewMode::MaskOverlay,
+                    BackgroundPreviewMode::CleanVideo,
+                ] {
+                    if ui
+                        .selectable_label(cfg.background.preview_mode == m, preview_label(m))
+                        .clicked()
+                    {
+                        cfg.background.preview_mode = m;
+                        actions.save_config_now = true;
+                    }
+                }
+            });
+    });
+
+    match cfg.background.output_mode {
+        BackgroundOutputMode::SolidColor => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(s.bg_solid_color);
+                if ui.button(s.bg_preset_green).clicked() {
+                    cfg.background.solid_color_rgb = [0, 255, 0];
+                    actions.save_config_now = true;
+                }
+                if ui.button(s.bg_preset_magenta).clicked() {
+                    cfg.background.solid_color_rgb = [255, 0, 255];
+                    actions.save_config_now = true;
+                }
+                if ui.button(s.bg_preset_blue).clicked() {
+                    cfg.background.solid_color_rgb = [0, 0, 255];
+                    actions.save_config_now = true;
+                }
+                let mut col = cfg.background.solid_color_rgb;
+                if ui.color_edit_button_srgb(&mut col).changed() {
+                    cfg.background.solid_color_rgb = col;
+                    actions.save_config_now = true;
+                }
+            });
+        }
+        BackgroundOutputMode::Image => {
+            ui.label(s.bg_image_file);
+            ui.horizontal(|ui| {
+                let mut path_str = cfg
+                    .background
+                    .background_image_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut path_str).desired_width(220.0))
+                    .changed()
+                {
+                    cfg.background.background_image_path = if path_str.trim().is_empty() {
+                        None
+                    } else {
+                        Some(std::path::PathBuf::from(path_str))
+                    };
+                    actions.reload_background_image = true;
+                    actions.save_config_now = true;
+                }
+                if ui.button(s.browse).clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Image", &["png", "jpg", "jpeg"])
+                        .pick_file()
+                    {
+                        cfg.background.background_image_path = Some(p);
+                        actions.reload_background_image = true;
+                        actions.save_config_now = true;
+                    }
+                }
+            });
+        }
+        BackgroundOutputMode::Blur => {
+            ui.horizontal(|ui| {
+                ui.label(s.bg_blur_radius);
+                if ui
+                    .add(egui::Slider::new(&mut cfg.background.blur_radius, 3..=45))
+                    .changed()
+                {
+                    actions.save_config_now = true;
+                }
+                if icon_button(ui, IconKind::Reset, None, false, None, None)
+                    .on_hover_text(s.reset)
+                    .clicked()
+                {
+                    cfg.background.blur_radius = 15;
+                    actions.save_config_now = true;
+                }
+            });
+        }
+        BackgroundOutputMode::DualMaskMp4 | BackgroundOutputMode::SideBySideMatte => {}
+    }
+
+    if cfg.background.engine == BackgroundEngine::ClassicChromaKey {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(s.bg_chroma_key_color);
+            let mut key = cfg.background.chroma_key_rgb;
+            if ui.color_edit_button_srgb(&mut key).changed() {
+                cfg.background.chroma_key_rgb = key;
+                actions.save_config_now = true;
+            }
+        });
+        slider_with_reset(
+            ui,
+            s.bg_chroma_similarity,
+            &mut cfg.background.chroma_similarity,
+            0.01..=1.0,
+            0.22,
+            s.reset,
+            actions,
+        );
+        slider_with_reset(
+            ui,
+            s.bg_chroma_smoothness,
+            &mut cfg.background.chroma_smoothness,
+            0.0..=1.0,
+            0.08,
+            s.reset,
+            actions,
+        );
+        slider_with_reset(
+            ui,
+            s.bg_chroma_spill,
+            &mut cfg.background.chroma_spill_reduction,
+            0.0..=1.0,
+            0.50,
+            s.reset,
+            actions,
+        );
+    }
+
+    ui.separator();
+    ui.strong(s.bg_refinement);
+    slider_with_reset(
+        ui,
+        s.bg_threshold,
+        &mut cfg.background.threshold,
+        0.0..=1.0,
+        0.50,
+        s.reset,
+        actions,
+    );
+    slider_with_reset(
+        ui,
+        s.bg_softness,
+        &mut cfg.background.softness,
+        0.0..=1.0,
+        0.12,
+        s.reset,
+        actions,
+    );
+    ui.horizontal(|ui| {
+        ui.label(s.bg_edge_shift);
+        if ui
+            .add(egui::Slider::new(&mut cfg.background.edge_shift_px, -8..=8))
+            .changed()
+        {
+            actions.save_config_now = true;
+        }
+        if icon_button(ui, IconKind::Reset, None, false, None, None)
+            .on_hover_text(s.reset)
+            .clicked()
+        {
+            cfg.background.edge_shift_px = 0;
+            actions.save_config_now = true;
+        }
+    });
+    slider_with_reset(
+        ui,
+        s.bg_temporal_smoothing,
+        &mut cfg.background.temporal_smoothing,
+        0.0..=0.95,
+        0.0,
+        s.reset,
+        actions,
+    );
+    if ui
+        .checkbox(&mut cfg.background.invert_mask, s.bg_invert_mask)
+        .changed()
+    {
+        actions.save_config_now = true;
+    }
 }

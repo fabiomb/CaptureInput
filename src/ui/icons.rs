@@ -15,6 +15,7 @@ pub enum IconKind {
     RecDot,
     RecRing,
     StopSquare,
+    PersonMask,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -217,6 +218,17 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
         IconKind::StopSquare => {
             let sq = Rect::from_center_size(c, Vec2::splat(r * 1.25));
             painter.rect_filled(sq, 1.0, color);
+        }
+        IconKind::PersonMask => {
+            // Frame outline + head + shoulders silhouette
+            let frame = Rect::from_center_size(c, Vec2::splat(r * 1.8));
+            painter.rect_stroke(frame, 2.0, stroke, egui::StrokeKind::Inside);
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.25), r * 0.30, color);
+            let shoulders = Rect::from_min_max(
+                Pos2::new(c.x - r * 0.52, c.y + r * 0.14),
+                Pos2::new(c.x + r * 0.52, c.y + r * 0.72),
+            );
+            painter.rect_filled(shoulders, r * 0.25, color);
         }
     }
 }

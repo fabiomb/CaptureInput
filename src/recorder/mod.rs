@@ -3,15 +3,25 @@ pub mod mf_sink;
 pub mod snapshot;
 
 use crate::audio::{AudioPacket, AudioResampler, f32_to_i16_pcm};
-use crate::config::RecordingConfig;
+use crate::config::{
+    BackgroundConfig, BackgroundEngine, BackgroundOutputMode, MaskSyncMode, RecordingConfig,
+    VideoCodec,
+};
 use crate::recorder::filename::{FilenameContext, resolve_unique_output_path};
 use crate::recorder::mf_sink::{AudioSinkConfig, MfSinkWriter, VideoSinkConfig};
+use crate::segmentation::chroma_key::{apply_spill_reduction_nv12, classic_chroma_key_nv12};
+use crate::segmentation::composite::{
+    bg_image_to_nv12, compose_side_by_side_nv12, composite_nv12_blur, composite_nv12_image,
+    composite_nv12_solid_color, mask_to_nv12,
+};
+use crate::segmentation::worker::SegmentationWorker;
+use crate::segmentation::{AlphaMask, BackgroundImage};
 use crate::video::VideoFrame;
 use crate::video::convert::frame_to_even_nv12;
 use crate::win_com::MfSessionGuard;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -21,11 +31,32 @@ use std::time::{Duration, Instant};
 pub struct RecorderStats {
     pub is_recording: bool,
     pub output_path: Option<PathBuf>,
+    pub mask_output_path: Option<PathBuf>,
     pub elapsed: Duration,
     pub frames_written: u64,
     pub bytes_written: u64,
     pub using_hardware: bool,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct BackgroundRecorderContext {
+    pub config: BackgroundConfig,
+    pub worker: Option<Arc<SegmentationWorker>>,
+    pub bg_image: Option<Arc<BackgroundImage>>,
+}
+
+pub fn derive_mask_mp4_path(main_mp4: &Path) -> PathBuf {
+    let parent = main_mp4.parent().unwrap_or_else(|| Path::new(""));
+    let stem = main_mp4
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Capture");
+    let ext = main_mp4
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4");
+    parent.join(format!("{stem}_mask.{ext}"))
 }
 
 pub struct RecorderController {
@@ -51,10 +82,56 @@ impl RecorderController {
         video_slot: Arc<Mutex<Option<Sender<Arc<VideoFrame>>>>>,
         audio_slot: Arc<Mutex<Option<Sender<AudioPacket>>>>,
     ) -> Result<Self, String> {
+        Self::start_with_background(
+            cfg,
+            device_name,
+            width,
+            height,
+            fps_num,
+            fps_den,
+            has_audio,
+            audio_input_rate,
+            av_sync_offset_ms,
+            video_slot,
+            audio_slot,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_background(
+        cfg: &RecordingConfig,
+        device_name: &str,
+        width: u32,
+        height: u32,
+        fps_num: u32,
+        fps_den: u32,
+        has_audio: bool,
+        audio_input_rate: u32,
+        av_sync_offset_ms: i32,
+        video_slot: Arc<Mutex<Option<Sender<Arc<VideoFrame>>>>>,
+        audio_slot: Arc<Mutex<Option<Sender<AudioPacket>>>>,
+        background: Option<BackgroundRecorderContext>,
+    ) -> Result<Self, String> {
         let w = width & !1;
         let h = height & !1;
         if w < 2 || h < 2 {
             return Err("Invalid video dimensions for recording".into());
+        }
+
+        let active_bg = background.filter(|b| b.config.enabled && b.config.apply_to_recording);
+        let is_sbs = active_bg
+            .as_ref()
+            .is_some_and(|b| b.config.output_mode == BackgroundOutputMode::SideBySideMatte);
+        let is_dual_mask = active_bg
+            .as_ref()
+            .is_some_and(|b| b.config.output_mode == BackgroundOutputMode::DualMaskMp4);
+
+        let sink_w = if is_sbs { w.saturating_mul(2) } else { w };
+        if is_sbs && cfg.video_codec == VideoCodec::H264 && sink_w > 4096 {
+            return Err(format!(
+                "Side-by-Side Matte width ({sink_w} px) exceeds H.264 4096 px limit. Switch Video Codec to HEVC or use Dual MP4."
+            ));
         }
 
         if let Err(e) = fs::create_dir_all(&cfg.output_dir) {
@@ -64,13 +141,18 @@ impl RecorderController {
         let fps = (fps_num as f32 / fps_den.max(1) as f32).max(1.0);
         let ctx = FilenameContext {
             device_name,
-            width: w,
+            width: sink_w,
             height: h,
             fps,
             now: None,
         };
         let out_path =
             resolve_unique_output_path(&cfg.output_dir, &cfg.filename_template, &ctx, "mp4");
+        let mask_out_path = if is_dual_mask {
+            Some(derive_mask_mp4_path(&out_path))
+        } else {
+            None
+        };
 
         let cap = cfg.frame_queue_capacity.clamp(15, 240);
         let (v_tx, v_rx) = bounded::<Arc<VideoFrame>>(cap);
@@ -89,7 +171,7 @@ impl RecorderController {
         };
 
         let video_cfg = VideoSinkConfig {
-            width: w,
+            width: sink_w,
             height: h,
             fps_num: effective_fps_num.max(1),
             fps_den: effective_fps_den.max(1),
@@ -120,6 +202,7 @@ impl RecorderController {
         let stats = Arc::new(Mutex::new(RecorderStats {
             is_recording: true,
             output_path: Some(out_path.clone()),
+            mask_output_path: mask_out_path.clone(),
             ..Default::default()
         }));
         let stats_clone = Arc::clone(&stats);
@@ -145,6 +228,9 @@ impl RecorderController {
             .spawn(move || {
                 recorder_thread_main(
                     out_path,
+                    mask_out_path,
+                    w,
+                    h,
                     video_cfg,
                     audio_cfg,
                     audio_input_rate,
@@ -156,6 +242,7 @@ impl RecorderController {
                     a_rx,
                     stop_clone,
                     stats_clone,
+                    active_bg,
                 );
             })
             .map_err(|e| format!("Failed to spawn recorder thread: {e}"))?;
@@ -192,9 +279,24 @@ impl Drop for RecorderController {
     }
 }
 
+struct RecordingSyncGuard {
+    worker: Option<Arc<SegmentationWorker>>,
+}
+
+impl Drop for RecordingSyncGuard {
+    fn drop(&mut self) {
+        if let Some(ref w) = self.worker {
+            w.set_recording_sync(false);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn recorder_thread_main(
     out_path: PathBuf,
+    mask_out_path: Option<PathBuf>,
+    frame_w: u32,
+    frame_h: u32,
     video_cfg: VideoSinkConfig,
     audio_cfg: Option<AudioSinkConfig>,
     audio_input_rate: u32,
@@ -206,6 +308,7 @@ fn recorder_thread_main(
     a_rx: Receiver<AudioPacket>,
     stop_flag: Arc<AtomicBool>,
     stats: Arc<Mutex<RecorderStats>>,
+    active_bg: Option<BackgroundRecorderContext>,
 ) {
     let Ok(_mf) = MfSessionGuard::startup() else {
         if let Ok(mut s) = stats.lock() {
@@ -225,6 +328,58 @@ fn recorder_thread_main(
             return;
         }
     };
+
+    let mut mask_sink = if let Some(ref mp) = mask_out_path {
+        let mut mask_vcfg = video_cfg.clone();
+        mask_vcfg.width = frame_w;
+        mask_vcfg.height = frame_h;
+        match MfSinkWriter::open(mp, &mask_vcfg, None) {
+            Ok(ms) => Some(ms),
+            Err(e) => {
+                if let Ok(mut st) = stats.lock() {
+                    st.is_recording = false;
+                    st.last_error = Some(format!("Failed to open mask MP4 writer: {e}"));
+                }
+                let _ = sink.finalize();
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let _sync_guard = if let Some(ref bg) = active_bg {
+        if bg.config.recording_sync_mode == MaskSyncMode::SyncExact
+            && bg.config.engine != BackgroundEngine::ClassicChromaKey
+        {
+            if let Some(ref w) = bg.worker {
+                w.set_recording_sync(true);
+                Some(RecordingSyncGuard {
+                    worker: Some(Arc::clone(w)),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let preconverted_bg_nv12: Option<Vec<u8>> = active_bg.as_ref().and_then(|bg| {
+        if bg.config.output_mode == BackgroundOutputMode::Image {
+            bg.bg_image
+                .as_ref()
+                .map(|img| bg_image_to_nv12(img, frame_w, frame_h))
+        } else {
+            None
+        }
+    });
+
+    let mut comp_nv12_buf = Vec::new();
+    let mut mask_nv12_buf = Vec::new();
+    let mut spill_nv12_buf = Vec::new();
 
     if let Ok(mut st) = stats.lock() {
         st.using_hardware = sink.using_hardware;
@@ -267,11 +422,122 @@ fn recorder_thread_main(
             }
             last_video_hns = ts_hns;
 
-            let nv12 = frame_to_even_nv12(&frame, sink.width, sink.height);
-            if let Err(e) = sink.write_video_nv12(&nv12, ts_hns, default_frame_dur_hns) {
-                if let Ok(mut st) = stats.lock() {
-                    st.last_error = Some(e.to_string());
+            let src_nv12 = frame_to_even_nv12(&frame, frame_w, frame_h);
+
+            if let Some(ref bg) = active_bg {
+                let mask = obtain_frame_mask(&frame, &src_nv12, frame_w, frame_h, bg);
+                match bg.config.output_mode {
+                    BackgroundOutputMode::SolidColor => {
+                        let fg = prepare_spill_fg(
+                            &src_nv12,
+                            frame_w,
+                            frame_h,
+                            &bg.config,
+                            &mut spill_nv12_buf,
+                        );
+                        composite_nv12_solid_color(
+                            fg,
+                            frame_w,
+                            frame_h,
+                            &mask,
+                            bg.config.solid_color_rgb,
+                            &mut comp_nv12_buf,
+                        );
+                        if let Err(e) =
+                            sink.write_video_nv12(&comp_nv12_buf, ts_hns, default_frame_dur_hns)
+                        {
+                            record_error(&stats, e.to_string());
+                            break;
+                        }
+                    }
+                    BackgroundOutputMode::Image => {
+                        if let Some(ref bg_nv12) = preconverted_bg_nv12 {
+                            let fg = prepare_spill_fg(
+                                &src_nv12,
+                                frame_w,
+                                frame_h,
+                                &bg.config,
+                                &mut spill_nv12_buf,
+                            );
+                            composite_nv12_image(
+                                fg,
+                                bg_nv12,
+                                frame_w,
+                                frame_h,
+                                &mask,
+                                &mut comp_nv12_buf,
+                            );
+                            if let Err(e) =
+                                sink.write_video_nv12(&comp_nv12_buf, ts_hns, default_frame_dur_hns)
+                            {
+                                record_error(&stats, e.to_string());
+                                break;
+                            }
+                        } else if let Err(e) =
+                            sink.write_video_nv12(&src_nv12, ts_hns, default_frame_dur_hns)
+                        {
+                            record_error(&stats, e.to_string());
+                            break;
+                        }
+                    }
+                    BackgroundOutputMode::Blur => {
+                        let fg = prepare_spill_fg(
+                            &src_nv12,
+                            frame_w,
+                            frame_h,
+                            &bg.config,
+                            &mut spill_nv12_buf,
+                        );
+                        composite_nv12_blur(
+                            fg,
+                            frame_w,
+                            frame_h,
+                            &mask,
+                            bg.config.blur_radius,
+                            &mut comp_nv12_buf,
+                        );
+                        if let Err(e) =
+                            sink.write_video_nv12(&comp_nv12_buf, ts_hns, default_frame_dur_hns)
+                        {
+                            record_error(&stats, e.to_string());
+                            break;
+                        }
+                    }
+                    BackgroundOutputMode::DualMaskMp4 => {
+                        if let Err(e) =
+                            sink.write_video_nv12(&src_nv12, ts_hns, default_frame_dur_hns)
+                        {
+                            record_error(&stats, e.to_string());
+                            break;
+                        }
+                        if let Some(ref mut ms) = mask_sink {
+                            mask_to_nv12(&mask, frame_w, frame_h, &mut mask_nv12_buf);
+                            if let Err(e) =
+                                ms.write_video_nv12(&mask_nv12_buf, ts_hns, default_frame_dur_hns)
+                            {
+                                record_error(&stats, format!("Mask MP4 write error: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    BackgroundOutputMode::SideBySideMatte => {
+                        compose_side_by_side_nv12(
+                            &src_nv12,
+                            frame_w,
+                            frame_h,
+                            &mask,
+                            &mut comp_nv12_buf,
+                        );
+                        if let Err(e) =
+                            sink.write_video_nv12(&comp_nv12_buf, ts_hns, default_frame_dur_hns)
+                        {
+                            record_error(&stats, e.to_string());
+                            break;
+                        }
+                    }
                 }
+            } else if let Err(e) = sink.write_video_nv12(&src_nv12, ts_hns, default_frame_dur_hns) {
+                record_error(&stats, e.to_string());
                 break;
             }
             frames_written += 1;
@@ -311,16 +577,19 @@ fn recorder_thread_main(
                 last_audio_hns = ts_hns;
 
                 if let Err(e) = sink.write_audio_pcm_i16(&pcm, ts_hns, dur_hns) {
-                    if let Ok(mut st) = stats.lock() {
-                        st.last_error = Some(e.to_string());
-                    }
+                    record_error(&stats, e.to_string());
                     break;
                 }
             }
         }
 
         let elapsed = t0.map(|b| b.elapsed()).unwrap_or_default();
-        let file_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        let file_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0)
+            + mask_out_path
+                .as_ref()
+                .and_then(|p| fs::metadata(p).ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
         if let Ok(mut st) = stats.lock() {
             st.elapsed = elapsed;
             st.frames_written = frames_written;
@@ -347,16 +616,99 @@ fn recorder_thread_main(
     }
 
     if let Err(e) = sink.finalize() {
-        if let Ok(mut st) = stats.lock() {
-            st.last_error = Some(e.to_string());
+        record_error(&stats, e.to_string());
+    }
+    if let Some(ref mut ms) = mask_sink {
+        if let Err(e) = ms.finalize() {
+            record_error(&stats, format!("Mask MP4 finalize error: {e}"));
         }
     }
 
-    let final_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+    let final_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0)
+        + mask_out_path
+            .as_ref()
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
     if let Ok(mut st) = stats.lock() {
         st.is_recording = false;
         st.bytes_written = final_bytes;
         st.frames_written = frames_written;
+    }
+}
+
+fn obtain_frame_mask(
+    frame: &VideoFrame,
+    src_nv12: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    bg: &BackgroundRecorderContext,
+) -> Arc<AlphaMask> {
+    if bg.config.engine == BackgroundEngine::ClassicChromaKey {
+        return Arc::new(classic_chroma_key_nv12(
+            src_nv12,
+            frame_w,
+            frame_h,
+            frame_w as usize,
+            frame.sequence,
+            &bg.config,
+        ));
+    }
+
+    let Some(ref worker) = bg.worker else {
+        return Arc::new(AlphaMask::empty(frame_w, frame_h, frame.sequence, "None"));
+    };
+
+    match bg.config.recording_sync_mode {
+        MaskSyncMode::SyncExact => match worker.segment_sync_for_recording(frame, &bg.config) {
+            Ok(mask) => mask,
+            Err(err) => {
+                tracing::warn!(
+                    "SyncExact segmentation failed on frame {}: {err}",
+                    frame.sequence
+                );
+                worker.latest_mask().unwrap_or_else(|| {
+                    Arc::new(AlphaMask::empty(
+                        frame_w,
+                        frame_h,
+                        frame.sequence,
+                        "Fallback",
+                    ))
+                })
+            }
+        },
+        MaskSyncMode::AsyncLatest => worker.latest_mask().unwrap_or_else(|| {
+            Arc::new(AlphaMask::empty(frame_w, frame_h, frame.sequence, "Empty"))
+        }),
+    }
+}
+
+fn prepare_spill_fg<'a>(
+    src_nv12: &'a [u8],
+    w: u32,
+    h: u32,
+    cfg: &BackgroundConfig,
+    scratch: &'a mut Vec<u8>,
+) -> &'a [u8] {
+    if cfg.engine == BackgroundEngine::ClassicChromaKey && cfg.chroma_spill_reduction > 1e-4 {
+        scratch.resize(src_nv12.len(), 0);
+        scratch.copy_from_slice(src_nv12);
+        apply_spill_reduction_nv12(
+            scratch,
+            w,
+            h,
+            cfg.chroma_key_rgb,
+            cfg.chroma_spill_reduction,
+        );
+        scratch.as_slice()
+    } else {
+        src_nv12
+    }
+}
+
+fn record_error(stats: &Arc<Mutex<RecorderStats>>, msg: String) {
+    if let Ok(mut st) = stats.lock() {
+        st.last_error = Some(msg);
     }
 }
 

@@ -6,16 +6,22 @@ use crate::audio::wasapi_monitor::WasapiMonitor;
 use crate::audio::{AudioDeviceInfo, AudioPacket, find_paired_audio_device};
 use crate::config::hotkeys::HotkeyCombo;
 use crate::config::{
-    AppConfig, AudioInputMode, DoubleClickAction, MeterPlacement, OsdPosition, PreferredSubtype,
-    SourceChangeRecordingAction, ThemeMode,
+    AppConfig, AudioInputMode, BackgroundEngine, BackgroundOutputMode, DoubleClickAction,
+    MeterPlacement, OsdPosition, PreferredSubtype, SourceChangeRecordingAction, ThemeMode,
 };
 use crate::hotplug::UsbHotplugWatcher;
 use crate::recorder::snapshot::save_snapshot;
-use crate::recorder::{RecorderController, RecorderStats};
+use crate::recorder::{BackgroundRecorderContext, RecorderController, RecorderStats};
 use crate::render::viewport::{
     CropPixels, ViewportCamera, ViewportParams, ViewportRect, compute_layout, zoom_at_cursor,
 };
 use crate::render::{build_video_uniforms, create_paint_callback};
+use crate::segmentation::ort_backend::run_benchmark;
+use crate::segmentation::probe::probe_capabilities;
+use crate::segmentation::worker::SegmentationWorker;
+use crate::segmentation::{
+    AlphaMask, BackgroundCapabilities, BackgroundEngineState, BackgroundImage, BenchmarkResult,
+};
 use crate::ui::UiActions;
 use crate::ui::i18n::tr;
 use crate::ui::settings_panel::{SettingsPanelState, draw_settings_panel};
@@ -29,7 +35,7 @@ use crate::video::{
     CaptureStatus, HardwareControlState, LatestFrameSlot, PixelFormat, VideoDeviceInfo, VideoFrame,
     VideoMode,
 };
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Vec2};
 use ringbuf::HeapRb;
 use ringbuf::traits::Split;
@@ -55,6 +61,15 @@ struct ToastBadge {
     text: String,
     expires_at: Instant,
     is_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BgWorkerKey {
+    engine: BackgroundEngine,
+    directml_device_id: i32,
+    ai_dir: Option<PathBuf>,
+    model_filename: Option<String>,
+    demo_mode: bool,
 }
 
 pub struct CaptureInputApp {
@@ -107,6 +122,15 @@ pub struct CaptureInputApp {
     ui_timestamps: VecDeque<Instant>,
     last_applied_theme: Option<ThemeMode>,
     last_applied_ui_scale: f32,
+
+    bg_caps: BackgroundCapabilities,
+    bg_worker: Option<Arc<SegmentationWorker>>,
+    bg_worker_key: Option<BgWorkerKey>,
+    bg_worker_error: Option<String>,
+    bg_image_cache: Option<Arc<BackgroundImage>>,
+    bg_image_loaded_path: Option<PathBuf>,
+    bg_benchmark_rx: Option<Receiver<Result<BenchmarkResult, String>>>,
+    bg_benchmark_result: Option<Result<BenchmarkResult, String>>,
 }
 
 impl CaptureInputApp {
@@ -138,6 +162,7 @@ impl CaptureInputApp {
         let audio_force_mono = Arc::new(AtomicBool::new(cfg.audio.force_mono));
         let monitor_volume = Arc::new(Mutex::new(cfg.audio.monitor_volume));
         let monitor_muted = Arc::new(AtomicBool::new(cfg.audio.monitor_muted));
+        let bg_caps = probe_capabilities(&cfg.background);
 
         let mut app = Self {
             last_applied_theme: Some(cfg.general.theme),
@@ -182,9 +207,19 @@ impl CaptureInputApp {
             cap_timestamps: VecDeque::with_capacity(120),
             last_cap_seq: 0,
             ui_timestamps: VecDeque::with_capacity(120),
+            bg_caps,
+            bg_worker: None,
+            bg_worker_key: None,
+            bg_worker_error: None,
+            bg_image_cache: None,
+            bg_image_loaded_path: None,
+            bg_benchmark_rx: None,
+            bg_benchmark_result: None,
         };
 
         app.refresh_devices();
+        app.sync_background_worker();
+        app.sync_background_image();
 
         if demo_mode {
             app.select_video_device(Some(DEMO_DEVICE_ID.to_string()));
@@ -311,6 +346,9 @@ impl CaptureInputApp {
         self.update_paired_audio();
         self.start_video_source();
         self.restart_audio_source();
+        if let Some(ref w) = self.bg_worker {
+            w.reset_state();
+        }
         let _ = self.cfg.save_to_path(&self.config_path);
     }
 
@@ -480,8 +518,20 @@ impl CaptureInputApp {
         let has_audio =
             self.active_audio_id.is_some() && self.cfg.audio.input_mode != AudioInputMode::Disabled;
         let audio_sr = self.active_audio_sr.lock().map(|s| *s).unwrap_or(48000);
+        self.sync_background_worker();
+        self.sync_background_image();
 
-        match RecorderController::start(
+        let bg_ctx = if self.cfg.background.enabled && self.cfg.background.apply_to_recording {
+            Some(BackgroundRecorderContext {
+                config: self.cfg.background.clone(),
+                worker: self.bg_worker.clone(),
+                bg_image: self.bg_image_cache.clone(),
+            })
+        } else {
+            None
+        };
+
+        match RecorderController::start_with_background(
             &self.cfg.recording,
             &dev_name,
             frame.width,
@@ -493,6 +543,7 @@ impl CaptureInputApp {
             self.cfg.audio.av_sync_offset_ms,
             Arc::clone(&self.rec_video_tx),
             Arc::clone(&self.rec_audio_tx),
+            bg_ctx,
         ) {
             Ok(ctrl) => {
                 self.recorder = Some(ctrl);
@@ -515,7 +566,15 @@ impl CaptureInputApp {
                         .and_then(|n| n.to_str())
                         .unwrap_or("video.mp4");
                     let s = tr(self.cfg.general.language);
-                    self.show_toast(format!("{} {fname}", s.snapshot_saved), false);
+                    if let Some(mp) = &st.mask_output_path {
+                        let mname = mp
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("mask.mp4");
+                        self.show_toast(format!("{} {fname} + {mname}", s.snapshot_saved), false);
+                    } else {
+                        self.show_toast(format!("{} {fname}", s.snapshot_saved), false);
+                    }
                 }
             }
         }
@@ -717,6 +776,9 @@ impl CaptureInputApp {
                 self.cfg.view.show_osd_stats = !self.cfg.view.show_osd_stats;
                 actions.save_config_now = true;
             }
+            if match_str(&hk.toggle_background_mask) {
+                actions.toggle_background_mask = true;
+            }
             for (idx, binding) in hk.quick_switch_bindings().iter().enumerate() {
                 if match_str(binding) {
                     if let Some(dev) = self.video_devices.get(idx) {
@@ -795,6 +857,49 @@ impl CaptureInputApp {
         if actions.toggle_settings {
             self.settings_open = !self.settings_open;
         }
+        if actions.toggle_background_mask {
+            self.cfg.background.enabled = !self.cfg.background.enabled;
+            self.sync_background_worker();
+            self.sync_background_image();
+            let _ = self.cfg.save_to_path(&self.config_path);
+            let label = if self.cfg.background.enabled {
+                "Background Mask: ON"
+            } else {
+                "Background Mask: OFF"
+            };
+            self.show_toast(label, false);
+        }
+        if actions.refresh_background_caps {
+            self.bg_caps = probe_capabilities(&self.cfg.background);
+            self.sync_background_worker();
+        }
+        if actions.open_ai_folder {
+            let dir = &self.bg_caps.ai_dir;
+            let _ = std::fs::create_dir_all(dir.join("models"));
+            let _ = std::process::Command::new("explorer").arg(dir).spawn();
+        }
+        if actions.run_background_benchmark && self.bg_benchmark_rx.is_none() {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let cfg_clone = self.cfg.background.clone();
+            self.bg_benchmark_rx = Some(rx);
+            std::thread::Builder::new()
+                .name("bg-benchmark".into())
+                .spawn(move || {
+                    let res = run_benchmark(&cfg_clone, 20);
+                    let _ = tx.send(res);
+                })
+                .ok();
+        }
+        if actions.reload_background_worker {
+            self.bg_worker = None;
+            self.bg_worker_key = None;
+            self.sync_background_worker();
+        }
+        if actions.reload_background_image {
+            self.bg_image_cache = None;
+            self.bg_image_loaded_path = None;
+            self.sync_background_image();
+        }
         if actions.zoom_in {
             self.camera.zoom = (self.camera.zoom * self.cfg.view.zoom_step)
                 .clamp(self.cfg.view.zoom_min, self.cfg.view.zoom_max);
@@ -853,12 +958,110 @@ impl CaptureInputApp {
             self.restart_audio_source();
             self.restart_audio_monitor();
             self.start_video_source();
+            self.bg_worker = None;
+            self.bg_worker_key = None;
+            self.bg_image_cache = None;
+            self.bg_image_loaded_path = None;
+            self.bg_caps = probe_capabilities(&self.cfg.background);
             let _ = self.cfg.save_to_path(&self.config_path);
             self.show_toast("Factory reset complete", false);
         }
         if actions.save_config_now {
             self.cfg.validate_and_clamp();
             let _ = self.cfg.save_to_path(&self.config_path);
+        }
+    }
+
+    fn sync_background_worker(&mut self) {
+        if !self.cfg.background.enabled
+            || self.cfg.background.engine == BackgroundEngine::ClassicChromaKey
+        {
+            self.bg_worker = None;
+            self.bg_worker_key = None;
+            self.bg_worker_error = None;
+            return;
+        }
+
+        let desired_key = BgWorkerKey {
+            engine: self.cfg.background.engine,
+            directml_device_id: self.cfg.background.directml_device_id,
+            ai_dir: self.cfg.background.ai_dir.clone(),
+            model_filename: self.cfg.background.model_filename.clone(),
+            demo_mode: self.demo_mode,
+        };
+
+        if self.bg_worker.is_some() && self.bg_worker_key.as_ref() == Some(&desired_key) {
+            return;
+        }
+
+        self.bg_worker = None;
+        self.bg_worker_key = Some(desired_key);
+        match SegmentationWorker::start_from_config(&self.cfg.background, self.demo_mode) {
+            Ok(worker) => {
+                self.bg_worker = Some(Arc::new(worker));
+                self.bg_worker_error = None;
+            }
+            Err(err) => {
+                self.bg_worker = None;
+                self.bg_worker_error = Some(err.clone());
+                self.show_toast(err, true);
+            }
+        }
+    }
+
+    fn sync_background_image(&mut self) {
+        if !self.cfg.background.enabled
+            || self.cfg.background.output_mode != BackgroundOutputMode::Image
+        {
+            self.bg_image_cache = None;
+            self.bg_image_loaded_path = None;
+            return;
+        }
+
+        let Some(ref path) = self.cfg.background.background_image_path else {
+            self.bg_image_cache = None;
+            self.bg_image_loaded_path = None;
+            return;
+        };
+
+        if self.bg_image_loaded_path.as_ref() == Some(path) && self.bg_image_cache.is_some() {
+            return;
+        }
+
+        self.bg_image_loaded_path = Some(path.clone());
+        match BackgroundImage::load_from_path(path) {
+            Ok(img) => {
+                self.bg_image_cache = Some(Arc::new(img));
+            }
+            Err(err) => {
+                self.bg_image_cache = None;
+                self.show_toast(err, true);
+            }
+        }
+    }
+
+    fn current_bg_engine_state(&self) -> BackgroundEngineState {
+        if !self.cfg.background.enabled {
+            return BackgroundEngineState::default();
+        }
+        if self.cfg.background.engine == BackgroundEngine::ClassicChromaKey {
+            return BackgroundEngineState {
+                active: true,
+                active_label: "Chroma Key".to_string(),
+                last_inference_ms: 0.0,
+                using_gpu: true,
+                error: None,
+            };
+        }
+        if let Some(ref w) = self.bg_worker {
+            return w.engine_state();
+        }
+        BackgroundEngineState {
+            active: false,
+            active_label: "Inactive".to_string(),
+            last_inference_ms: 0.0,
+            using_gpu: false,
+            error: self.bg_worker_error.clone(),
         }
     }
 }
@@ -895,6 +1098,14 @@ impl eframe::App for CaptureInputApp {
         if (self.last_applied_ui_scale - self.cfg.general.ui_scale).abs() > 0.005 {
             ctx.set_zoom_factor(self.cfg.general.ui_scale);
             self.last_applied_ui_scale = self.cfg.general.ui_scale;
+        }
+
+        // Poll async background benchmark completion
+        if let Some(ref rx) = self.bg_benchmark_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.bg_benchmark_result = Some(res);
+                self.bg_benchmark_rx = None;
+            }
         }
 
         // Check recorder finished asynchronously (e.g. max duration / max file size)
@@ -939,7 +1150,31 @@ impl eframe::App for CaptureInputApp {
                     self.cap_timestamps.pop_front();
                 }
             }
+            if self.cfg.background.enabled && self.cfg.background.apply_to_preview {
+                self.sync_background_worker();
+                self.sync_background_image();
+                if let Some(ref w) = self.bg_worker {
+                    w.submit_preview(Arc::clone(f), self.cfg.background.clone());
+                }
+            }
         }
+        let bg_state = self.current_bg_engine_state();
+        let active_mask: Option<Arc<AlphaMask>> = if self.cfg.background.enabled
+            && self.cfg.background.apply_to_preview
+            && self.cfg.background.engine != BackgroundEngine::ClassicChromaKey
+        {
+            self.bg_worker.as_ref().and_then(|w| w.latest_mask())
+        } else {
+            None
+        };
+        let active_bg_img: Option<Arc<BackgroundImage>> = if self.cfg.background.enabled
+            && self.cfg.background.apply_to_preview
+            && self.cfg.background.output_mode == BackgroundOutputMode::Image
+        {
+            self.bg_image_cache.clone()
+        } else {
+            None
+        };
         let cap_fps = self.current_capture_fps();
         let ui_fps = self.current_ui_fps();
         let rec_stats = self
@@ -1017,6 +1252,10 @@ impl eframe::App for CaptureInputApp {
                         &self.audio_input_devices,
                         &self.audio_output_devices,
                         self.paired_audio_id.as_deref(),
+                        &self.bg_caps,
+                        &bg_state,
+                        self.bg_benchmark_result.as_ref(),
+                        self.bg_benchmark_rx.is_some(),
                         &mut actions,
                     );
                 });
@@ -1111,8 +1350,15 @@ impl eframe::App for CaptureInputApp {
                         vp_rect,
                         &self.cfg.image,
                         &self.cfg.view,
+                        &self.cfg.background,
                     );
-                    let cb = create_paint_callback(avail, Arc::clone(frame), uniforms);
+                    let cb = create_paint_callback(
+                        avail,
+                        Arc::clone(frame),
+                        uniforms,
+                        active_mask.clone(),
+                        active_bg_img.clone(),
+                    );
                     ui.painter().add(cb);
                 }
 
@@ -1171,6 +1417,7 @@ impl eframe::App for CaptureInputApp {
                         self.camera.zoom,
                         self.video_dropped_frames(),
                         &rec_stats,
+                        &bg_state,
                     );
                 }
 
@@ -1213,6 +1460,7 @@ impl eframe::App for CaptureInputApp {
             self.cfg.capture_device_profile(&id);
         }
         self.stop_recording();
+        self.bg_worker = None;
         if let Some(mut mon) = self.audio_monitor.take() {
             mon.stop();
         }
@@ -1294,6 +1542,7 @@ fn draw_osd_stats(
     zoom: f32,
     drops: u64,
     rec: &RecorderStats,
+    bg_state: &BackgroundEngineState,
 ) {
     let mut lines = Vec::new();
     if let Some(f) = frame {
@@ -1322,6 +1571,9 @@ fn draw_osd_stats(
             String::new()
         }
     ));
+    if cfg.background.enabled && !bg_state.active_label.is_empty() {
+        lines.push(bg_state.active_label.clone());
+    }
 
     let text = lines.join("\n");
     let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.5), Color32::WHITE);

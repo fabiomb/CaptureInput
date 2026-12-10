@@ -16,6 +16,7 @@ pub enum SettingsTab {
     View,
     Audio,
     Recording,
+    Background,
     General,
 }
 
@@ -35,6 +36,12 @@ pub struct UiActions {
     pub toggle_always_on_top: bool,
     pub toggle_clean_ui: bool,
     pub toggle_settings: bool,
+    pub toggle_background_mask: bool,
+    pub refresh_background_caps: bool,
+    pub open_ai_folder: bool,
+    pub run_background_benchmark: bool,
+    pub reload_background_worker: bool,
+    pub reload_background_image: bool,
     pub zoom_in: bool,
     pub zoom_out: bool,
     pub zoom_reset: bool,

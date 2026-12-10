@@ -232,6 +232,19 @@ pub fn draw_toolbar(
         {
             actions.toggle_fullscreen = true;
         }
+        if icon_button(
+            ui,
+            IconKind::PersonMask,
+            Some(s.bg_mask_btn),
+            cfg.background.enabled,
+            None,
+            None,
+        )
+        .on_hover_text(s.bg_enable_mask)
+        .clicked()
+        {
+            actions.toggle_background_mask = true;
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if icon_button(

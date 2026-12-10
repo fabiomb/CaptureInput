@@ -32,6 +32,7 @@ Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
 | **GPU Viewport (`wgpu` + WGSL)** | Native `NV12` / `YUY2` / `BGRA` / `RGBA` GPU shaders, `Fit` / `Fill` / `Stretch` / `1:1` / `Integer` scaling, aspect ratio overrides (`4:3`, `16:9`, `16:10`, `5:4`, `3:2`, `Custom`), `Bilinear` / `Nearest` / `Sharp Bilinear` filters, `0°/90°/180°/270°` rotation, H/V flip, pixel crop, deinterlacing (`Bob TFF/BFF`, `Blend`), `BT.601`/`BT.709`/`BT.2020` color spaces, and software color grading. |
 | **Audio & VU Meter (WASAPI)** | Event-driven MMCSS `"Pro Audio"` capture, low-latency lock-free SPSC ring-buffer monitor passthrough with drift control, input gain (`-24..+24 dB`), force mono, A/V sync offset (`-500..+500 ms`), and 60 fps stereo L/R VU & Peak Meter with dBFS scale, peak hold/decay, and clickable `CLIP` LED. |
 | **MP4 Recording & Snapshots** | Native `IMFSinkWriter` (`H.264` or `HEVC`) with automatic Hardware → Software encoder fallback, `CBR`/`VBR`/`Quality` rate control, `AAC` audio (`44.1`/`48 kHz`, `96`/`128`/`160`/`192 kbps`), duration/size limits, filename templates, and PNG/JPEG snapshots. |
+| **Optional Background Mask / Green Screen** | 100% optional AI person segmentation (dynamically loaded `onnxruntime.dll` + DirectML GPU / CPU fallback) and zero-dependency GPU/NV12 **Classic Chroma Key**. Supports **Solid Color**, **Dual MP4** (`<name>.mp4` + `<name>_mask.mp4`), **Side-by-Side Matte (`2×W`)**, **Custom Image**, and **Background Blur** with 0-frame recording sync (`SyncExact`). |
 | **UI & Localization** | Clean UI mode (`H`), Fullscreen with pointer-idle auto-hide, Always-on-Top (`Ctrl+T`), technical OSD (`F3`), Dark / Light / High-Contrast themes, adjustable UI scale (`0.75–1.50`), and live **English (`en`)** / **Español (`es`)** switching. |
 
 ---
@@ -59,7 +60,24 @@ All hotkeys can be rebound interactively from **Settings → General → Hotkeys
 | Start / Stop Recording | `F9` | Toggle Always-on-Top | `Ctrl+T` |
 | Take Snapshot | `F12` | Open / Close Settings | `Ctrl+Comma` |
 | Mute Monitor Output | `M` | Toggle Technical OSD | `F3` |
-| Quick Switch Video 1–9 | `Ctrl+1` .. `Ctrl+9` | | |
+| Toggle Background Mask | `Ctrl+B` | Quick Switch Video 1–9 | `Ctrl+1` .. `Ctrl+9` |
+
+---
+
+## Optional AI Background Mask Addon (`ai/`)
+
+`CaptureInput.exe` always remains a single standalone executable with zero mandatory DLL dependencies. When **Background Mask** is disabled, it consumes 0 extra VRAM, 0 extra threads, and 0 ms of overhead.
+
+- **Without `ai/`:** **Classic Chroma Key** (YCbCr similarity, smoothness, spill reduction) and `--demo` **Mock Silhouette** work out of the box across preview and all MP4 recording modes.
+- **With Optional AI Pack (`ai/`):** Enables GPU-accelerated person segmentation via **DirectML** (NVIDIA/AMD/Intel DX12) with automatic CPU fallback.
+
+To download the portable AI Pack (`onnxruntime.dll`, `DirectML.dll`, `rvm_mobilenetv3_fp16.onnx`, and `selfie_segmentation_landscape.onnx`) next to your executable without administrator privileges:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\fetch-ai-pack.ps1 -OutDir .\target\release\ai
+```
+
+Or open **Settings → Background → Open `ai/` Folder** and place `onnxruntime.dll` + `models/*.onnx` inside `ai\`.
 
 ---
 
@@ -159,6 +177,15 @@ src/
 │   ├── mod.rs              # wgpu textures, uniform buffer, egui_wgpu PaintCallback
 │   ├── viewport.rs         # Scale modes, aspect override, rotation, zoom-to-cursor, pan
 │   └── video.wgsl          # WGSL shader (YUV->RGB, deinterlace, sharp bilinear, color)
+├── segmentation/
+│   ├── mod.rs              # AlphaMask, BackgroundImage, capabilities & backend trait
+│   ├── probe.rs            # DXGI GPU adapter enumeration + ai/ and models/*.onnx scan
+│   ├── ort_backend.rs      # Dynamic ORT + DirectML/CPU engine (RVM f16/f32 & MediaPipe)
+│   ├── chroma_key.rs       # Classic YCbCr Chroma Key and spill reduction (no AI)
+│   ├── refine.rs           # EMA smoothing, erode/dilate, smoothstep threshold, invert
+│   ├── composite.rs        # Fast CPU NV12 compositor (Solid, Image, Blur, Mask, 2xW SBS)
+│   ├── worker.rs           # Decoupled preview worker + SyncExact recording segmentation
+│   └── mock.rs             # Deterministic animated person silhouette (--demo & tests)
 ├── recorder/
 │   ├── mod.rs              # RecorderController, monotonic A/V sync, size/duration limits
 │   ├── mf_sink.rs          # IMFSinkWriter (H.264/HEVC + AAC) with HW->SW fallback
@@ -170,10 +197,14 @@ src/
     ├── toolbar.rs          # Top source/monitor/zoom/record toolbar
     ├── statusbar.rs        # Bottom VU meter and stream telemetry bar
     ├── vu_meter.rs         # 60 fps stereo dBFS meter widget with clickable CLIP LED
-    ├── settings_panel.rs   # 6-tab settings panel (100% of config parameters)
+    ├── settings_panel.rs   # 7-tab settings panel (100% of config parameters)
     └── i18n.rs             # Typed English (en) / Spanish (es) dictionary
 
+scripts/
+└── fetch-ai-pack.ps1       # Portable downloader for ONNX Runtime DirectML + models
+
 tests/
+├── background_recording_integration.rs # Solid, Dual MP4, and 2xW SBS ffprobe checks
 ├── device_enum_smoke.rs    # Real MF/WASAPI enumeration and symbolic_link open check
 ├── recorder_integration.rs # Real MP4 A/V + video-only ffprobe & snapshot checks
 └── shader_validation.rs    # Static WGSL validation via naga

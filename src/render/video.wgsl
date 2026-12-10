@@ -15,6 +15,13 @@ struct VideoUniforms {
     contrast: f32,
     saturation: f32,
     gamma: f32,
+    bg_mode: u32,
+    chroma_mode: u32,
+    _bg_pad0: u32,
+    _bg_pad1: u32,
+    bg_color_rgb: vec4<f32>,
+    chroma_params: vec4<f32>,
+    chroma_params2: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -31,6 +38,12 @@ var samp_linear: sampler;
 
 @group(0) @binding(4)
 var samp_nearest: sampler;
+
+@group(0) @binding(5)
+var tex_mask: texture_2d<f32>;
+
+@group(0) @binding(6)
+var tex_bg: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) pos: vec4<f32>,
@@ -203,9 +216,8 @@ fn eval_rgb_at(uv: vec2<f32>) -> vec3<f32> {
     return raw;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let base_uv = compute_sample_uv(deinterlace_uv(in.uv));
+fn eval_graded_rgb(uv: vec2<f32>) -> vec3<f32> {
+    let base_uv = compute_sample_uv(deinterlace_uv(uv));
     var rgb = eval_rgb_at(base_uv);
 
     if (u.deinterlace_mode == 3u) {
@@ -222,6 +234,122 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     if (abs(u.gamma - 1.0) > 0.001) {
         rgb = pow(rgb, vec3<f32>(1.0 / max(u.gamma, 0.05)));
+    }
+    return rgb;
+}
+
+fn rgb_to_bt709_cbcr(c: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(
+        -0.1146 * c.r - 0.3854 * c.g + 0.5000 * c.b,
+         0.5000 * c.r - 0.4542 * c.g - 0.0458 * c.b
+    );
+}
+
+fn eval_blur_bg(uv: vec2<f32>) -> vec3<f32> {
+    let radius = clamp(u.bg_color_rgb.w, 1.0, 45.0);
+    let step_uv = vec2<f32>(radius) / max(u.tex_size, vec2<f32>(1.0));
+    var acc = eval_rgb_at(uv);
+    let offsets = array<vec2<f32>, 12>(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.5, 0.866),
+        vec2<f32>(-0.5, 0.866),
+        vec2<f32>(-1.0, 0.0),
+        vec2<f32>(-0.5, -0.866),
+        vec2<f32>(0.5, -0.866),
+        vec2<f32>(0.45, 0.25),
+        vec2<f32>(-0.25, 0.45),
+        vec2<f32>(-0.45, -0.25),
+        vec2<f32>(0.25, -0.45),
+        vec2<f32>(0.75, -0.4),
+        vec2<f32>(-0.75, 0.4)
+    );
+    for (var i: u32 = 0u; i < 12u; i = i + 1u) {
+        let off_uv = clamp(uv + offsets[i] * step_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+        acc = acc + eval_rgb_at(off_uv);
+    }
+    return acc / 13.0;
+}
+
+fn compute_alpha_and_fg(sample_uv: vec2<f32>, raw_rgb: vec3<f32>) -> vec4<f32> {
+    if (u.chroma_mode == 1u) {
+        let cbcr = rgb_to_bt709_cbcr(raw_rgb);
+        let key_cbcr = rgb_to_bt709_cbcr(u.chroma_params.xyz);
+        let dist = length(cbcr - key_cbcr);
+        let sim = max(u.chroma_params.w, 0.01);
+        let smooth_w = max(u.chroma_params2.x, 0.0);
+        var alpha = select(0.0, 1.0, dist >= sim);
+        if (smooth_w > 0.0001) {
+            alpha = smoothstep(sim, sim + smooth_w, dist);
+        }
+        if ((u.flags & 4u) != 0u) {
+            alpha = 1.0 - alpha;
+        }
+
+        // Spill reduction along key chroma axis
+        var fg = raw_rgb;
+        let spill = clamp(u.chroma_params2.y, 0.0, 1.0);
+        let key_len = length(key_cbcr);
+        if (spill > 0.0001 && key_len > 0.0001) {
+            let k_dir = key_cbcr / key_len;
+            let proj = dot(cbcr, k_dir);
+            if (proj > 0.0) {
+                let d_cbcr = k_dir * (proj * spill);
+                let delta_rgb = vec3<f32>(
+                    1.5748 * d_cbcr.y,
+                    -0.187324 * d_cbcr.x - 0.468124 * d_cbcr.y,
+                    1.8556 * d_cbcr.x
+                );
+                fg = clamp(fg - delta_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            }
+        }
+        return vec4<f32>(fg, alpha);
+    }
+
+    let alpha = textureSampleLevel(tex_mask, samp_linear, sample_uv, 0.0).r;
+    return vec4<f32>(raw_rgb, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    if (u.bg_mode == 0u) {
+        let rgb = eval_graded_rgb(in.uv);
+        return vec4<f32>(rgb, 1.0);
+    }
+
+    // Side-by-side preview: left half = clean video, right half = grayscale mask
+    if (u.bg_mode == 6u) {
+        let is_right = in.uv.x >= 0.5;
+        let half_x = select(in.uv.x * 2.0, (in.uv.x - 0.5) * 2.0, is_right);
+        let sbs_uv = clamp(vec2<f32>(half_x, in.uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
+        let rgb = eval_graded_rgb(sbs_uv);
+        let fg_alpha = compute_alpha_and_fg(sbs_uv, rgb);
+        let out_col = select(rgb, vec3<f32>(fg_alpha.a), is_right);
+        return vec4<f32>(out_col, 1.0);
+    }
+
+    let rgb = eval_graded_rgb(in.uv);
+    let fg_alpha = compute_alpha_and_fg(in.uv, rgb);
+    let fg_rgb = fg_alpha.rgb;
+    let alpha = fg_alpha.a;
+
+    if (u.bg_mode == 1u) {
+        // Solid Color Chroma
+        return vec4<f32>(mix(u.bg_color_rgb.rgb, fg_rgb, alpha), 1.0);
+    } else if (u.bg_mode == 2u) {
+        // Custom Image
+        let bg_rgb = textureSampleLevel(tex_bg, samp_linear, in.uv, 0.0).rgb;
+        return vec4<f32>(mix(bg_rgb, fg_rgb, alpha), 1.0);
+    } else if (u.bg_mode == 3u) {
+        // Background Blur
+        let blurred = eval_blur_bg(in.uv);
+        return vec4<f32>(mix(blurred, fg_rgb, alpha), 1.0);
+    } else if (u.bg_mode == 4u) {
+        // Mask Only (Grayscale)
+        return vec4<f32>(vec3<f32>(alpha), 1.0);
+    } else if (u.bg_mode == 5u) {
+        // Mask Overlay (Debug tint on masked-out background)
+        let tint = mix(rgb, vec3<f32>(0.95, 0.15, 0.45), clamp(u.chroma_params2.z, 0.1, 0.9));
+        return vec4<f32>(mix(tint, fg_rgb, alpha), 1.0);
     }
 
     return vec4<f32>(rgb, 1.0);
