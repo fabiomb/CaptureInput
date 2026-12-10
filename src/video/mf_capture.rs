@@ -170,20 +170,18 @@ fn capture_thread_main(
             continue;
         };
 
-        // Query & apply hardware controls
+        // Query & apply saved hardware controls (only those previously modified by user, preserving auto flag)
         let mut ctrls = query_hardware_controls(&source);
         if let Some(profile) = &opts.saved_profile {
             for ctrl in &mut ctrls {
                 let key = ctrl.kind.key_name();
-                let saved_val = match ctrl.kind {
-                    HardwareControlKind::ProcAmp(_) => profile.proc_amp.get(key).copied(),
-                    HardwareControlKind::Camera(_) => profile.camera_control.get(key).copied(),
-                };
-                if let Some(v) = saved_val {
-                    let clamped = v.clamp(ctrl.min, ctrl.max);
-                    if set_hardware_control(&source, ctrl.kind, clamped, false).is_ok() {
+                if let Some(saved) = profile.hw_controls.get(key) {
+                    let clamped = saved.value.clamp(ctrl.min, ctrl.max);
+                    let use_auto = saved.auto && ctrl.supports_auto;
+                    if set_hardware_control(&source, ctrl.kind, clamped, use_auto).is_ok() {
                         ctrl.value = clamped;
-                        ctrl.auto = false;
+                        ctrl.auto = use_auto;
+                        ctrl.user_modified = true;
                     }
                 }
             }
@@ -217,6 +215,7 @@ fn capture_thread_main(
                                 if let Some(c) = guard.iter_mut().find(|c| c.kind == kind) {
                                     c.value = value;
                                     c.auto = auto;
+                                    c.user_modified = true;
                                 }
                             }
                         }
@@ -228,6 +227,7 @@ fn capture_thread_main(
                                 if set_hardware_control(&source, c.kind, c.default, auto).is_ok() {
                                     c.value = c.default;
                                     c.auto = auto;
+                                    c.user_modified = false;
                                 }
                             }
                         }

@@ -316,6 +316,12 @@ impl Default for GeneralConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SavedHwControl {
+    pub value: i32,
+    pub auto: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DeviceProfile {
@@ -325,8 +331,7 @@ pub struct DeviceProfile {
     pub preferred_fps_den: Option<u32>,
     pub preferred_subtype: Option<PreferredSubtype>,
     pub paired_audio_device_id: Option<String>,
-    pub proc_amp: BTreeMap<String, i32>,
-    pub camera_control: BTreeMap<String, i32>,
+    pub hw_controls: BTreeMap<String, SavedHwControl>,
     pub crop_top: u32,
     pub crop_bottom: u32,
     pub crop_left: u32,
@@ -754,9 +759,8 @@ impl AppConfig {
             self.video.preferred_height = profile.preferred_height;
             self.video.preferred_fps_num = profile.preferred_fps_num;
             self.video.preferred_fps_den = profile.preferred_fps_den;
-            if let Some(st) = profile.preferred_subtype {
-                self.video.preferred_subtype = st;
-            }
+            self.video.preferred_subtype =
+                profile.preferred_subtype.unwrap_or(PreferredSubtype::Auto);
             self.image.crop_top = profile.crop_top;
             self.image.crop_bottom = profile.crop_bottom;
             self.image.crop_left = profile.crop_left;
@@ -771,6 +775,17 @@ impl AppConfig {
             if let Some(audio_id) = &profile.paired_audio_device_id {
                 self.audio.manual_input_device_id = Some(audio_id.clone());
             }
+        } else {
+            // Reset source-specific preferences when switching to a device with no saved profile
+            self.video.preferred_width = None;
+            self.video.preferred_height = None;
+            self.video.preferred_fps_num = None;
+            self.video.preferred_fps_den = None;
+            self.video.preferred_subtype = PreferredSubtype::Auto;
+            self.image.crop_top = 0;
+            self.image.crop_bottom = 0;
+            self.image.crop_left = 0;
+            self.image.crop_right = 0;
         }
     }
 

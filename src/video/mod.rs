@@ -232,6 +232,7 @@ pub struct HardwareControlState {
     pub auto: bool,
     pub supports_auto: bool,
     pub supports_manual: bool,
+    pub user_modified: bool,
 }
 
 #[derive(Debug, Default)]

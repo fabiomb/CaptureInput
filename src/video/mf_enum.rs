@@ -232,6 +232,7 @@ fn query_modes_from_activate(activate: &IMFActivate) -> Vec<VideoMode> {
 
     unsafe {
         let _ = source.Shutdown();
+        let _ = activate.ShutdownObject();
     }
 
     modes.sort_by(|a, b| {
@@ -276,18 +277,13 @@ pub fn parse_video_mode(mt: &IMFMediaType) -> Option<VideoMode> {
 pub fn create_media_source_by_id(symbolic_link: &str) -> windows::core::Result<IMFMediaSource> {
     let attrs = unsafe {
         let mut a: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut a, 2)?;
+        MFCreateAttributes(&mut a, 1)?;
         a.ok_or_else(windows::core::Error::empty)?
     };
     unsafe {
         attrs.SetGUID(
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
             &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
-        )?;
-        let link_h = HSTRING::from(symbolic_link);
-        attrs.SetString(
-            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
-            &link_h,
         )?;
     }
 
@@ -300,18 +296,38 @@ pub fn create_media_source_by_id(symbolic_link: &str) -> windows::core::Result<I
         ));
     }
     let slice = unsafe { std::slice::from_raw_parts_mut(devices_ptr, count as usize) };
-    let mut found: Option<IMFMediaSource> = None;
+    let mut matched_activate: Option<IMFActivate> = None;
     for slot in slice.iter_mut() {
-        if let Some(act) = slot.take() {
-            if found.is_none() {
-                if let Ok(src) = unsafe { act.ActivateObject::<IMFMediaSource>() } {
-                    found = Some(src);
-                }
-            }
+        let Some(act) = slot.take() else {
+            continue;
+        };
+        if matched_activate.is_some() {
+            continue;
+        }
+        let Ok(act_attrs) = windows::core::Interface::cast::<IMFAttributes>(&act) else {
+            continue;
+        };
+        let dev_id = unsafe {
+            get_allocated_string(
+                &act_attrs,
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+            )
+            .or_else(|| get_allocated_string(&act_attrs, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME))
+        };
+        if dev_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(symbolic_link))
+        {
+            matched_activate = Some(act);
         }
     }
     unsafe {
         CoTaskMemFree(Some(devices_ptr.cast()));
     }
-    found.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    match matched_activate {
+        Some(act) => unsafe { act.ActivateObject::<IMFMediaSource>() },
+        None => Err(windows::core::Error::from(
+            windows::Win32::Foundation::E_NOTIMPL,
+        )),
+    }
 }

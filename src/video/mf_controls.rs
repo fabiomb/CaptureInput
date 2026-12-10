@@ -69,6 +69,7 @@ pub fn query_hardware_controls(source: &IMFMediaSource) -> Vec<HardwareControlSt
                     auto: (flags & VideoProcAmp_Flags_Auto.0) != 0,
                     supports_auto: (caps & VideoProcAmp_Flags_Auto.0) != 0,
                     supports_manual: (caps & VideoProcAmp_Flags_Manual.0) != 0 || caps == 0,
+                    user_modified: false,
                 });
             }
         }
@@ -98,6 +99,7 @@ pub fn query_hardware_controls(source: &IMFMediaSource) -> Vec<HardwareControlSt
                     auto: (flags & CameraControl_Flags_Auto.0) != 0,
                     supports_auto: (caps & CameraControl_Flags_Auto.0) != 0,
                     supports_manual: (caps & CameraControl_Flags_Manual.0) != 0 || caps == 0,
+                    user_modified: false,
                 });
             }
         }

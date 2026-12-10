@@ -270,6 +270,12 @@ impl CaptureInputApp {
     }
 
     fn select_video_device(&mut self, device_id: Option<String>) {
+        if self.active_video_id == device_id
+            && !matches!(self.video_source, ActiveVideoSource::None)
+        {
+            return;
+        }
+
         if self
             .recorder
             .as_ref()
@@ -587,13 +593,16 @@ impl CaptureInputApp {
             .or_default();
         for c in ctrls {
             let key = c.kind.key_name().to_string();
-            match c.kind {
-                crate::video::HardwareControlKind::ProcAmp(_) => {
-                    entry.proc_amp.insert(key, c.value);
-                }
-                crate::video::HardwareControlKind::Camera(_) => {
-                    entry.camera_control.insert(key, c.value);
-                }
+            if c.user_modified {
+                entry.hw_controls.insert(
+                    key,
+                    crate::config::SavedHwControl {
+                        value: c.value,
+                        auto: c.auto,
+                    },
+                );
+            } else {
+                entry.hw_controls.remove(&key);
             }
         }
     }
@@ -811,6 +820,12 @@ impl CaptureInputApp {
         if actions.reset_hw_controls {
             if let ActiveVideoSource::MediaFoundation(ref mf) = self.video_source {
                 mf.reset_hardware_controls();
+            }
+            if let Some(ref dev_id) = self.active_video_id {
+                if let Some(profile) = self.cfg.video.device_profiles.get_mut(dev_id) {
+                    profile.hw_controls.clear();
+                    let _ = self.cfg.save_to_path(&self.config_path);
+                }
             }
         }
         if let Some(import_path) = actions.import_config_path {
