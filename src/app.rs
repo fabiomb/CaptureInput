@@ -935,6 +935,9 @@ impl CaptureInputApp {
             let _ = std::fs::create_dir_all(dir.join("models"));
             let _ = std::process::Command::new("explorer").arg(dir).spawn();
         }
+        if let Some(url) = actions.open_url {
+            open_external_url(&url);
+        }
         if actions.run_background_benchmark && self.bg_benchmark_rx.is_none() {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let cfg_clone = self.cfg.background.clone();
@@ -1591,6 +1594,23 @@ impl eframe::App for CaptureInputApp {
         self.stop_audio_source();
         self.stop_video_source();
         let _ = self.cfg.save_to_path(&self.config_path);
+    }
+}
+
+fn open_external_url(url: &str) {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return;
+    }
+    let wide_url = windows::core::HSTRING::from(url);
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &wide_url,
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
     }
 }
 

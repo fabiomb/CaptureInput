@@ -44,6 +44,7 @@ pub struct UiActions {
     pub refresh_switcher_previews: bool,
     pub refresh_background_caps: bool,
     pub open_ai_folder: bool,
+    pub open_url: Option<String>,
     pub run_background_benchmark: bool,
     pub reload_background_worker: bool,
     pub reload_background_image: bool,

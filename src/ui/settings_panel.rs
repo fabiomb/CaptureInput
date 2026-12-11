@@ -102,7 +102,7 @@ pub fn draw_settings_panel(
                 actions,
             ),
             SettingsTab::General => draw_tab_general(ui, s, state, cfg, actions),
-            SettingsTab::About => draw_tab_about(ui, s),
+            SettingsTab::About => draw_tab_about(ui, s, actions),
         });
 }
 
@@ -2493,7 +2493,7 @@ fn draw_tab_background(
     }
 }
 
-fn draw_tab_about(ui: &mut egui::Ui, s: &Strings) {
+fn draw_tab_about(ui: &mut egui::Ui, s: &Strings, actions: &mut UiActions) {
     ui.heading(s.tab_about);
     ui.add_space(8.0);
 
@@ -2513,19 +2513,30 @@ fn draw_tab_about(ui: &mut egui::Ui, s: &Strings) {
                 ui.label("Fabio Baccaglioni");
                 ui.end_row();
 
+                let website_url = "https://www.fabio.com.ar";
                 ui.strong(s.about_website);
-                ui.hyperlink_to("www.fabio.com.ar", "https://www.fabio.com.ar");
+                if ui
+                    .link("www.fabio.com.ar")
+                    .on_hover_text(website_url)
+                    .clicked()
+                {
+                    actions.open_url = Some(website_url.to_string());
+                }
                 ui.end_row();
 
                 ui.strong(s.about_license);
                 ui.label("GNU GPL v3.0 or later (GPL-3.0-or-later)");
                 ui.end_row();
 
+                let repo_url = "https://github.com/fabiomb/CaptureInput";
                 ui.strong(s.about_repository);
-                ui.hyperlink_to(
-                    "github.com/fabiomb/CaptureInput",
-                    "https://github.com/fabiomb/CaptureInput",
-                );
+                if ui
+                    .link("github.com/fabiomb/CaptureInput")
+                    .on_hover_text(repo_url)
+                    .clicked()
+                {
+                    actions.open_url = Some(repo_url.to_string());
+                }
                 ui.end_row();
             });
     });
