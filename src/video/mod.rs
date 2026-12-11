@@ -3,6 +3,7 @@ pub mod mf_capture;
 pub mod mf_controls;
 pub mod mf_enum;
 pub mod mock;
+pub mod switcher;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

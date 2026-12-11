@@ -344,10 +344,10 @@ fn set_status(status: &Arc<Mutex<CaptureStatus>>, new_status: CaptureStatus) {
     }
 }
 
-struct ReaderFormatInfo {
-    mode: VideoMode,
-    subtype_guid: GUID,
-    default_stride: i32,
+pub(crate) struct ReaderFormatInfo {
+    pub(crate) mode: VideoMode,
+    pub(crate) subtype_guid: GUID,
+    pub(crate) default_stride: i32,
 }
 
 fn open_source_and_reader(
@@ -373,7 +373,7 @@ fn open_source_and_reader(
     select_native_media_type(&reader, opts);
 
     // Negotiate decoded/uncompressed output subtype (NV12 preferred, then YUY2, RGB32)
-    negotiate_output_media_type(&reader, opts);
+    negotiate_output_media_type(&reader, opts.preferred_subtype);
 
     Ok((source, reader))
 }
@@ -457,7 +457,10 @@ fn select_native_media_type(reader: &IMFSourceReader, opts: &CaptureOpenOptions)
     }
 }
 
-fn negotiate_output_media_type(reader: &IMFSourceReader, opts: &CaptureOpenOptions) {
+pub(crate) fn negotiate_output_media_type(
+    reader: &IMFSourceReader,
+    preferred_subtype: PreferredSubtype,
+) {
     let cur = unsafe { reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32) };
     let cur_guid = cur
         .as_ref()
@@ -472,7 +475,7 @@ fn negotiate_output_media_type(reader: &IMFSourceReader, opts: &CaptureOpenOptio
         MFVideoFormat_RGB32,
         MFVideoFormat_ARGB32,
     ];
-    if let Some(pg) = subtype_pref_guid(opts.preferred_subtype) {
+    if let Some(pg) = subtype_pref_guid(preferred_subtype) {
         if pg != MFVideoFormat_MJPG {
             candidates.insert(0, pg);
         }
@@ -505,7 +508,7 @@ fn negotiate_output_media_type(reader: &IMFSourceReader, opts: &CaptureOpenOptio
     }
 }
 
-fn read_current_format(reader: &IMFSourceReader) -> Option<ReaderFormatInfo> {
+pub(crate) fn read_current_format(reader: &IMFSourceReader) -> Option<ReaderFormatInfo> {
     let mt = unsafe {
         reader
             .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
@@ -539,7 +542,7 @@ fn default_stride_for(width: u32, subtype: &GUID) -> i32 {
     }
 }
 
-fn extract_video_frame(
+pub(crate) fn extract_video_frame(
     sample: &IMFSample,
     info: &ReaderFormatInfo,
     timestamp_hns: i64,
