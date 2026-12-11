@@ -6,13 +6,15 @@ use crate::config::{
     DeinterlaceMode, DoubleClickAction, EncoderMode, GeneralConfig, H264Profile, ImageConfig,
     Language, MaskSyncMode, MeterPlacement, OsdPosition, PreferredSubtype, RateControl,
     RecordingConfig, ScaleFilter, ScaleMode, SnapshotConfig, SnapshotFormat,
-    SourceChangeRecordingAction, ThemeMode, VideoCodec, VideoConfig, ViewConfig,
+    SourceChangeRecordingAction, SwitcherCaptureMode, SwitcherConfig, SwitcherDockPosition,
+    SwitcherTileSize, ThemeMode, VideoCodec, VideoConfig, ViewConfig,
 };
 use crate::segmentation::{
     AiPackStatus, BackgroundCapabilities, BackgroundEngineState, BenchmarkResult,
 };
 use crate::ui::i18n::{Strings, tr};
 use crate::ui::icons::{IconKind, icon_button};
+use crate::ui::switcher::{capture_mode_label, dock_position_label, tile_size_label};
 use crate::ui::{SettingsTab, UiActions};
 use crate::video::{HardwareControlKind, HardwareControlState, VideoDeviceInfo, VideoMode};
 use eframe::egui::{self, Color32};
@@ -271,6 +273,199 @@ fn draw_tab_source(
     {
         actions.save_config_now = true;
     }
+
+    ui.separator();
+    egui::CollapsingHeader::new(egui::RichText::new(s.switcher_section_title).strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_capture_mode);
+                egui::ComboBox::from_id_salt("sw_capture_mode")
+                    .selected_text(capture_mode_label(cfg.switcher.capture_mode, s))
+                    .show_ui(ui, |ui| {
+                        for &m in SwitcherCaptureMode::ALL {
+                            if ui
+                                .selectable_label(
+                                    cfg.switcher.capture_mode == m,
+                                    capture_mode_label(m, s),
+                                )
+                                .clicked()
+                            {
+                                cfg.switcher.capture_mode = m;
+                                actions.save_config_now = true;
+                            }
+                        }
+                    });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_dock_position);
+                egui::ComboBox::from_id_salt("sw_dock_pos")
+                    .selected_text(dock_position_label(cfg.switcher.dock_position, s))
+                    .show_ui(ui, |ui| {
+                        for &p in SwitcherDockPosition::ALL {
+                            if ui
+                                .selectable_label(
+                                    cfg.switcher.dock_position == p,
+                                    dock_position_label(p, s),
+                                )
+                                .clicked()
+                            {
+                                cfg.switcher.dock_position = p;
+                                actions.save_config_now = true;
+                            }
+                        }
+                    });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_tile_size);
+                egui::ComboBox::from_id_salt("sw_tile_size")
+                    .selected_text(tile_size_label(cfg.switcher.tile_size, s))
+                    .show_ui(ui, |ui| {
+                        for &sz in SwitcherTileSize::ALL {
+                            if ui
+                                .selectable_label(
+                                    cfg.switcher.tile_size == sz,
+                                    tile_size_label(sz, s),
+                                )
+                                .clicked()
+                            {
+                                cfg.switcher.tile_size = sz;
+                                actions.save_config_now = true;
+                            }
+                        }
+                    });
+            });
+
+            if ui
+                .checkbox(
+                    &mut cfg.switcher.auto_close_popup_on_select,
+                    s.switcher_auto_close,
+                )
+                .changed()
+            {
+                actions.save_config_now = true;
+            }
+            if ui
+                .checkbox(
+                    &mut cfg.switcher.pause_while_recording,
+                    s.switcher_pause_rec,
+                )
+                .changed()
+            {
+                actions.save_config_now = true;
+            }
+
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_rr_interval_ms);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut cfg.switcher.round_robin_interval_ms)
+                            .range(500..=30000)
+                            .speed(100),
+                    )
+                    .changed()
+                {
+                    actions.save_config_now = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_probe_timeout_ms);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut cfg.switcher.probe_timeout_ms)
+                            .range(300..=5000)
+                            .speed(50),
+                    )
+                    .changed()
+                {
+                    actions.save_config_now = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_warmup_frames);
+                if ui
+                    .add(egui::DragValue::new(&mut cfg.switcher.warmup_frames).range(1..=10))
+                    .changed()
+                {
+                    actions.save_config_now = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(s.switcher_max_probe_width);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut cfg.switcher.max_probe_width)
+                            .range(160..=1280)
+                            .speed(16),
+                    )
+                    .changed()
+                {
+                    actions.save_config_now = true;
+                }
+            });
+
+            ui.add_enabled_ui(
+                cfg.switcher.capture_mode == SwitcherCaptureMode::Live,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(s.switcher_live_fps);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut cfg.switcher.live_preview_fps)
+                                    .range(1..=15),
+                            )
+                            .changed()
+                        {
+                            actions.save_config_now = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(s.switcher_max_live_streams);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut cfg.switcher.max_live_streams)
+                                    .range(1..=8),
+                            )
+                            .changed()
+                        {
+                            actions.save_config_now = true;
+                        }
+                    });
+                },
+            );
+
+            if ui
+                .checkbox(
+                    &mut cfg.switcher.show_device_resolution,
+                    s.switcher_show_resolution,
+                )
+                .changed()
+            {
+                actions.save_config_now = true;
+            }
+            if ui
+                .checkbox(
+                    &mut cfg.switcher.show_hotkey_numbers,
+                    s.switcher_show_hotkeys,
+                )
+                .changed()
+            {
+                actions.save_config_now = true;
+            }
+            if ui
+                .checkbox(&mut cfg.switcher.show_last_updated_age, s.switcher_show_age)
+                .changed()
+            {
+                actions.save_config_now = true;
+            }
+
+            if ui.button(s.switcher_reset_settings).clicked() {
+                cfg.switcher = SwitcherConfig::default();
+                actions.save_config_now = true;
+            }
+        });
 }
 
 fn draw_tab_camera_image(
@@ -1574,6 +1769,24 @@ fn draw_tab_general(
                 "toggle_background_mask",
                 "Toggle Background Mask",
                 &mut cfg.hotkeys.toggle_background_mask,
+                actions,
+            );
+            hotkey_row(
+                ui,
+                state,
+                s.press_key_prompt,
+                "toggle_switcher",
+                "Toggle Input Switcher",
+                &mut cfg.hotkeys.toggle_switcher,
+                actions,
+            );
+            hotkey_row(
+                ui,
+                state,
+                s.press_key_prompt,
+                "toggle_switcher_dock",
+                "Toggle Switcher Dock",
+                &mut cfg.hotkeys.toggle_switcher_dock,
                 actions,
             );
             hotkey_row(

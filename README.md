@@ -18,7 +18,7 @@ Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
 6. Open **Settings** (`Ctrl+,`) to configure every video, hardware camera, GPU image, viewport, audio, recording, hotkey, theme, and language (`English` / `Español`) option.
 
 > [!TIP]
-> Want to test all features without a physical capture card? Launch `CaptureInput.exe --demo` to enable an animated SMPTE 1280×720@60fps video pattern and stereo 440/554 Hz audio test source.
+> Want to test all features without a physical capture card? Launch `CaptureInput.exe --demo` to enable 4 distinct virtual video inputs (`SMPTE Bars`, `Color Grid`, `Radar Sweep`, and `No Signal`) for testing the Visual Input Switcher, plus a stereo 440/554 Hz audio test source.
 
 ---
 
@@ -33,6 +33,7 @@ Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
 | **Audio & VU Meter (WASAPI)** | Event-driven MMCSS `"Pro Audio"` capture, low-latency lock-free SPSC ring-buffer monitor passthrough with drift control, input gain (`-24..+24 dB`), force mono, A/V sync offset (`-500..+500 ms`), and 60 fps stereo L/R VU & Peak Meter with dBFS scale, peak hold/decay, and clickable `CLIP` LED. |
 | **MP4 Recording & Snapshots** | Native `IMFSinkWriter` (`H.264` or `HEVC`) with automatic Hardware → Software encoder fallback, `CBR`/`VBR`/`Quality` rate control, `AAC` audio (`44.1`/`48 kHz`, `96`/`128`/`160`/`192 kbps`), duration/size limits, filename templates, and PNG/JPEG snapshots. |
 | **Optional Background Mask / Green Screen** | 100% optional AI person segmentation (dynamically loaded `onnxruntime.dll` + DirectML GPU / CPU fallback) and zero-dependency GPU/NV12 **Classic Chroma Key**. Supports **Solid Color**, **Dual MP4** (`<name>.mp4` + `<name>_mask.mp4`), **Side-by-Side Matte (`2×W`)**, **Custom Image**, and **Background Blur** with 0-frame recording sync (`SyncExact`). |
+| **Visual Input Switcher** | Optional thumbnail grid popup (`Ctrl+Space` or toolbar grid icon) and dockable strip (`Bottom` / `Left`, `Ctrl+Shift+S`) with 1-click or `1–9` switching, USB-safe `Round-Robin` (1 device probed at a time with `IMFMediaSource::Shutdown()`), `On-Demand`, and `Live` modes, plus automatic pause during MP4 recording. |
 | **UI & Localization** | Clean UI mode (`H`), Fullscreen with pointer-idle auto-hide, Always-on-Top (`Ctrl+T`), technical OSD (`F3`), Dark / Light / High-Contrast themes, adjustable UI scale (`0.75–1.50`), and live **English (`en`)** / **Español (`es`)** switching. |
 
 ---
@@ -41,7 +42,7 @@ Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
 
 | Flag | Description |
 | :--- | :--- |
-| `--demo` | Adds and selects an animated SMPTE video pattern (`NV12`/`YUY2`/`RGBA`) and stereo sine wave audio source for testing without hardware. |
+| `--demo` | Adds 4 virtual video sources (`SMPTE Bars`, `Color Grid`, `Radar Sweep`, `No Signal`) and a stereo sine wave audio source for testing without hardware. |
 | `--config <path>` | Uses an alternate `CaptureInput.toml` configuration file path. |
 | `--log` | Writes diagnostic logs to `CaptureInput.log` next to the executable. |
 | `--smoke-test` | Initializes config, Media Foundation (`MFStartup`), device enumeration, USB hotplug watcher, and core structures, prints status, and exits with code `0` without opening a window. |
@@ -61,6 +62,7 @@ All hotkeys can be rebound interactively from **Settings → General → Hotkeys
 | Take Snapshot | `F12` | Open / Close Settings | `Ctrl+Comma` |
 | Mute Monitor Output | `M` | Toggle Technical OSD | `F3` |
 | Toggle Background Mask | `Ctrl+B` | Quick Switch Video 1–9 | `Ctrl+1` .. `Ctrl+9` |
+| Toggle Input Switcher | `Ctrl+Space` | Toggle Switcher Dock | `Ctrl+Shift+S` |
 
 ---
 
@@ -165,7 +167,8 @@ src/
 │   ├── mf_controls.rs      # IAMVideoProcAmp and IAMCameraControl bridge
 │   ├── mf_capture.rs       # IMFSourceReader thread, watchdog, auto-reconnect
 │   ├── convert.rs          # CPU pixel converters (YUY2/UYVY/BGRA/RGB24 <-> NV12/RGB)
-│   └── mock.rs             # Animated SMPTE test pattern source (--demo)
+│   ├── switcher.rs         # Visual Input Switcher engine (RoundRobin/OnDemand/Live + downscale)
+│   └── mock.rs             # Animated demo video sources (SMPTE, Color Grid, Radar, No Signal)
 ├── audio/
 │   ├── mod.rs              # Auto-pairing (ContainerId + name heuristic) & resampler
 │   ├── wasapi_enum.rs      # WASAPI eCapture/eRender enumeration & ContainerId
@@ -196,6 +199,7 @@ src/
     ├── icons.rs            # Vector icons rendered via egui::Painter
     ├── toolbar.rs          # Top source/monitor/zoom/record toolbar
     ├── statusbar.rs        # Bottom VU meter and stream telemetry bar
+    ├── switcher.rs         # Quick Grid Popup, Docked Bottom/Left Strip, and texture cache
     ├── vu_meter.rs         # 60 fps stereo dBFS meter widget with clickable CLIP LED
     ├── settings_panel.rs   # 7-tab settings panel (100% of config parameters)
     └── i18n.rs             # Typed English (en) / Spanish (es) dictionary
@@ -207,7 +211,8 @@ tests/
 ├── background_recording_integration.rs # Solid, Dual MP4, and 2xW SBS ffprobe checks
 ├── device_enum_smoke.rs    # Real MF/WASAPI enumeration and symbolic_link open check
 ├── recorder_integration.rs # Real MP4 A/V + video-only ffprobe & snapshot checks
-└── shader_validation.rs    # Static WGSL validation via naga
+├── shader_validation.rs    # Static WGSL validation via naga
+└── switcher_tests.rs       # Visual Input Switcher unit & integration tests
 ```
 
 ---

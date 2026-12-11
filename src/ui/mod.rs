@@ -2,6 +2,7 @@ pub mod i18n;
 pub mod icons;
 pub mod settings_panel;
 pub mod statusbar;
+pub mod switcher;
 pub mod toolbar;
 pub mod vu_meter;
 
@@ -38,6 +39,9 @@ pub struct UiActions {
     pub toggle_clean_ui: bool,
     pub toggle_settings: bool,
     pub toggle_background_mask: bool,
+    pub toggle_switcher_popup: bool,
+    pub toggle_switcher_dock: bool,
+    pub refresh_switcher_previews: bool,
     pub refresh_background_caps: bool,
     pub open_ai_folder: bool,
     pub run_background_benchmark: bool,

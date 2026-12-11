@@ -19,6 +19,7 @@ pub fn draw_toolbar(
     zoom: f32,
     is_fullscreen: bool,
     settings_open: bool,
+    switcher_active: bool,
     rec_stats: &RecorderStats,
     actions: &mut UiActions,
 ) {
@@ -62,6 +63,23 @@ pub fn draw_toolbar(
             .clicked()
         {
             actions.refresh_devices = true;
+        }
+
+        if icon_button(
+            ui,
+            IconKind::SwitcherGrid,
+            None,
+            switcher_active,
+            None,
+            None,
+        )
+        .on_hover_text(format!(
+            "{} ({})",
+            s.switcher_tooltip, cfg.hotkeys.toggle_switcher
+        ))
+        .clicked()
+        {
+            actions.toggle_switcher_popup = true;
         }
 
         ui.separator();

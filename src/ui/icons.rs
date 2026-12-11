@@ -16,6 +16,7 @@ pub enum IconKind {
     RecRing,
     StopSquare,
     PersonMask,
+    SwitcherGrid,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -229,6 +230,20 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
                 Pos2::new(c.x + r * 0.52, c.y + r * 0.72),
             );
             painter.rect_filled(shoulders, r * 0.25, color);
+        }
+        IconKind::SwitcherGrid => {
+            let gap = r * 0.16;
+            let cell = r * 0.72;
+            let offsets = [
+                Vec2::new(-gap - cell, -gap - cell),
+                Vec2::new(gap, -gap - cell),
+                Vec2::new(-gap - cell, gap),
+                Vec2::new(gap, gap),
+            ];
+            for off in offsets {
+                let cell_rect = Rect::from_min_size(c + off, Vec2::splat(cell));
+                painter.rect_stroke(cell_rect, 1.2, stroke, egui::StrokeKind::Inside);
+            }
         }
     }
 }

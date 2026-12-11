@@ -7,7 +7,8 @@ use crate::audio::{AudioDeviceInfo, AudioPacket, find_paired_audio_device};
 use crate::config::hotkeys::HotkeyCombo;
 use crate::config::{
     AppConfig, AudioInputMode, BackgroundEngine, BackgroundOutputMode, DoubleClickAction,
-    MeterPlacement, OsdPosition, PreferredSubtype, SourceChangeRecordingAction, ThemeMode,
+    MeterPlacement, OsdPosition, PreferredSubtype, SourceChangeRecordingAction, SwitcherConfig,
+    SwitcherDockPosition, ThemeMode,
 };
 use crate::hotplug::UsbHotplugWatcher;
 use crate::recorder::snapshot::save_snapshot;
@@ -26,11 +27,13 @@ use crate::ui::UiActions;
 use crate::ui::i18n::tr;
 use crate::ui::settings_panel::{SettingsPanelState, draw_settings_panel};
 use crate::ui::statusbar::draw_statusbar;
+use crate::ui::switcher::{SwitcherUiState, draw_switcher_dock, draw_switcher_popup};
 use crate::ui::toolbar::draw_toolbar;
 use crate::ui::vu_meter::draw_vu_meter;
 use crate::video::mf_capture::{CaptureOpenOptions, MfVideoCapture};
 use crate::video::mf_enum::enumerate_video_devices;
-use crate::video::mock::{DEMO_DEVICE_ID, MockVideoCapture, demo_device_info};
+use crate::video::mock::{DEMO_DEVICE_ID, MockVideoCapture, demo_devices_info, is_demo_device_id};
+use crate::video::switcher::SwitcherManager;
 use crate::video::{
     CaptureStatus, HardwareControlState, LatestFrameSlot, PixelFormat, VideoDeviceInfo, VideoFrame,
     VideoMode,
@@ -131,6 +134,11 @@ pub struct CaptureInputApp {
     bg_image_loaded_path: Option<PathBuf>,
     bg_benchmark_rx: Option<Receiver<Result<BenchmarkResult, String>>>,
     bg_benchmark_result: Option<Result<BenchmarkResult, String>>,
+
+    switcher: SwitcherManager,
+    switcher_ui: SwitcherUiState,
+    last_active_thumb_push: Instant,
+    last_switcher_cfg: SwitcherConfig,
 }
 
 impl CaptureInputApp {
@@ -163,6 +171,8 @@ impl CaptureInputApp {
         let monitor_volume = Arc::new(Mutex::new(cfg.audio.monitor_volume));
         let monitor_muted = Arc::new(AtomicBool::new(cfg.audio.monitor_muted));
         let bg_caps = probe_capabilities(&cfg.background);
+        let switcher = SwitcherManager::new(cfg.switcher.clone());
+        let last_switcher_cfg = cfg.switcher.clone();
 
         let mut app = Self {
             last_applied_theme: Some(cfg.general.theme),
@@ -215,6 +225,10 @@ impl CaptureInputApp {
             bg_image_loaded_path: None,
             bg_benchmark_rx: None,
             bg_benchmark_result: None,
+            switcher,
+            switcher_ui: SwitcherUiState::default(),
+            last_active_thumb_push: Instant::now() - Duration::from_secs(1),
+            last_switcher_cfg,
         };
 
         app.refresh_devices();
@@ -246,13 +260,14 @@ impl CaptureInputApp {
         let a_out = enumerate_render_devices();
 
         if self.demo_mode {
-            v_devs.insert(0, demo_device_info());
+            v_devs.splice(0..0, demo_devices_info());
             a_in.insert(0, demo_audio_device_info());
         }
 
         self.video_devices = v_devs;
         self.audio_input_devices = a_in;
         self.audio_output_devices = a_out;
+        self.switcher.update_devices(self.video_devices.clone());
         self.update_paired_audio();
     }
 
@@ -261,7 +276,7 @@ impl CaptureInputApp {
         let Some(vid) = self.active_video_id.as_deref() else {
             return;
         };
-        if vid == DEMO_DEVICE_ID {
+        if is_demo_device_id(vid) {
             if self
                 .audio_input_devices
                 .iter()
@@ -327,6 +342,16 @@ impl CaptureInputApp {
             }
         }
 
+        // Mandatory 1-click release protocol before opening the target device:
+        // 1. Wait until the switcher releases target_id (if currently probing/streaming it)
+        // 2. Close current video source (A)
+        // 3. Open new primary source target_id (B)
+        // 4. Notify switcher of active device so A can be sampled on next cycle
+        if let Some(ref target_id) = device_id {
+            self.switcher
+                .release_device_and_wait(target_id, Duration::from_millis(1500));
+        }
+
         // Persist previous device profile before switching
         if let Some(prev_id) = self.active_video_id.clone() {
             self.save_hw_controls_into_profile(&prev_id);
@@ -337,7 +362,7 @@ impl CaptureInputApp {
         self.active_video_id = device_id.clone();
 
         if let Some(ref id) = device_id {
-            if !self.demo_mode || id != DEMO_DEVICE_ID {
+            if !self.demo_mode || !is_demo_device_id(id) {
                 self.cfg.video.last_device_id = Some(id.clone());
             }
             self.cfg.apply_device_profile(id);
@@ -345,6 +370,7 @@ impl CaptureInputApp {
 
         self.update_paired_audio();
         self.start_video_source();
+        self.switcher.set_active_device(device_id);
         self.restart_audio_source();
         if let Some(ref w) = self.bg_worker {
             w.reset_state();
@@ -358,7 +384,7 @@ impl CaptureInputApp {
             return;
         };
 
-        if dev_id == DEMO_DEVICE_ID {
+        if is_demo_device_id(&dev_id) {
             let w = self.cfg.video.preferred_width.unwrap_or(1280);
             let h = self.cfg.video.preferred_height.unwrap_or(720);
             let fps = match (
@@ -373,7 +399,8 @@ impl CaptureInputApp {
                 PreferredSubtype::Rgb32 => PixelFormat::Rgba,
                 _ => PixelFormat::Nv12,
             };
-            let mock = MockVideoCapture::start(
+            let mock = MockVideoCapture::start_for_device(
+                &dev_id,
                 w,
                 h,
                 fps,
@@ -779,6 +806,12 @@ impl CaptureInputApp {
             if match_str(&hk.toggle_background_mask) {
                 actions.toggle_background_mask = true;
             }
+            if match_str(&hk.toggle_switcher) {
+                actions.toggle_switcher_popup = true;
+            }
+            if match_str(&hk.toggle_switcher_dock) {
+                actions.toggle_switcher_dock = true;
+            }
             for (idx, binding) in hk.quick_switch_bindings().iter().enumerate() {
                 if match_str(binding) {
                     if let Some(dev) = self.video_devices.get(idx) {
@@ -869,6 +902,30 @@ impl CaptureInputApp {
             };
             self.show_toast(label, false);
         }
+        if actions.toggle_switcher_popup {
+            self.switcher_ui.popup_open = !self.switcher_ui.popup_open;
+            let vis = self.switcher_ui.popup_open
+                || (!self.clean_ui
+                    && self.cfg.switcher.dock_position != SwitcherDockPosition::Hidden);
+            self.switcher.set_visible(vis);
+            ctx.request_repaint();
+        }
+        if actions.toggle_switcher_dock {
+            self.cfg.switcher.dock_position = match self.cfg.switcher.dock_position {
+                SwitcherDockPosition::Hidden => SwitcherDockPosition::Bottom,
+                SwitcherDockPosition::Bottom => SwitcherDockPosition::Left,
+                SwitcherDockPosition::Left => SwitcherDockPosition::Hidden,
+            };
+            let _ = self.cfg.save_to_path(&self.config_path);
+            let vis = self.switcher_ui.popup_open
+                || (!self.clean_ui
+                    && self.cfg.switcher.dock_position != SwitcherDockPosition::Hidden);
+            self.switcher.set_visible(vis);
+            ctx.request_repaint();
+        }
+        if actions.refresh_switcher_previews {
+            self.switcher.trigger_refresh();
+        }
         if actions.refresh_background_caps {
             self.bg_caps = probe_capabilities(&self.cfg.background);
             self.sync_background_worker();
@@ -937,6 +994,8 @@ impl CaptureInputApp {
             match AppConfig::load_or_default(&import_path) {
                 Ok(new_cfg) => {
                     self.cfg = new_cfg;
+                    self.switcher.update_config(self.cfg.switcher.clone());
+                    self.last_switcher_cfg = self.cfg.switcher.clone();
                     self.restart_audio_source();
                     self.restart_audio_monitor();
                     self.start_video_source();
@@ -963,6 +1022,8 @@ impl CaptureInputApp {
             self.bg_image_cache = None;
             self.bg_image_loaded_path = None;
             self.bg_caps = probe_capabilities(&self.cfg.background);
+            self.switcher.update_config(self.cfg.switcher.clone());
+            self.last_switcher_cfg = self.cfg.switcher.clone();
             let _ = self.cfg.save_to_path(&self.config_path);
             self.show_toast("Factory reset complete", false);
         }
@@ -1183,6 +1244,31 @@ impl eframe::App for CaptureInputApp {
             .and_then(|r| r.stats.lock().ok().map(|s| s.clone()))
             .unwrap_or_default();
 
+        if self.cfg.switcher != self.last_switcher_cfg {
+            self.switcher.update_config(self.cfg.switcher.clone());
+            self.last_switcher_cfg = self.cfg.switcher.clone();
+        }
+        self.switcher
+            .set_paused_for_recording(rec_stats.is_recording);
+
+        let switcher_visible = self.switcher_ui.popup_open
+            || (show_chrome && self.cfg.switcher.dock_position != SwitcherDockPosition::Hidden);
+        self.switcher.set_visible(switcher_visible);
+
+        let switcher_snap = if switcher_visible {
+            if self.last_active_thumb_push.elapsed() >= Duration::from_millis(120) {
+                if let Some(ref f) = latest_frame {
+                    self.switcher.update_active_thumbnail(f);
+                    self.last_active_thumb_push = now;
+                }
+            }
+            let snap = self.switcher.snapshot();
+            self.switcher_ui.sync_textures(&ctx, &snap);
+            Some(snap)
+        } else {
+            None
+        };
+
         let mut actions = UiActions::default();
         self.process_hotkeys(&ctx, &mut actions);
 
@@ -1204,6 +1290,7 @@ impl eframe::App for CaptureInputApp {
                             self.camera.zoom,
                             self.is_fullscreen,
                             self.settings_open,
+                            switcher_visible,
                             &rec_stats,
                             &mut actions,
                         );
@@ -1230,6 +1317,20 @@ impl eframe::App for CaptureInputApp {
                         &mut actions,
                     );
                 });
+        }
+
+        // Optional Docked Switcher Strip (Bottom above statusbar, or Left)
+        if show_chrome && self.cfg.switcher.dock_position != SwitcherDockPosition::Hidden {
+            if let Some(ref snap) = switcher_snap {
+                draw_switcher_dock(
+                    ui,
+                    &mut self.switcher_ui,
+                    &mut self.cfg,
+                    snap,
+                    &rec_stats,
+                    &mut actions,
+                );
+            }
         }
 
         // Collapsible Right Settings Panel
@@ -1431,7 +1532,27 @@ impl eframe::App for CaptureInputApp {
                 }
             });
 
+        // Quick Switcher Grid Popup Overlay
+        if self.switcher_ui.popup_open {
+            if let Some(ref snap) = switcher_snap {
+                draw_switcher_popup(
+                    &ctx,
+                    &mut self.switcher_ui,
+                    &mut self.cfg,
+                    snap,
+                    &rec_stats,
+                    &mut actions,
+                );
+            }
+        }
+
         self.apply_actions(&ctx, actions);
+
+        let switcher_visible_after = self.switcher_ui.popup_open
+            || (show_chrome && self.cfg.switcher.dock_position != SwitcherDockPosition::Hidden);
+        if switcher_visible_after != switcher_visible {
+            self.switcher.set_visible(switcher_visible_after);
+        }
 
         // Save window geometry periodically when changed
         if self.cfg.general.remember_window_geometry {
@@ -1451,6 +1572,8 @@ impl eframe::App for CaptureInputApp {
         // Smooth video preview repaint pacing
         if self.active_video_id.is_some() {
             ctx.request_repaint_after(Duration::from_millis(8));
+        } else if switcher_visible_after {
+            ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
 
@@ -1459,6 +1582,7 @@ impl eframe::App for CaptureInputApp {
             self.save_hw_controls_into_profile(&id);
             self.cfg.capture_device_profile(&id);
         }
+        self.switcher.shutdown();
         self.stop_recording();
         self.bg_worker = None;
         if let Some(mut mon) = self.audio_monitor.take() {
