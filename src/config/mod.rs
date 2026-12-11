@@ -701,6 +701,93 @@ impl Default for BackgroundConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitcherCaptureMode {
+    #[default]
+    RoundRobin,
+    OnDemand,
+    Live,
+}
+
+impl SwitcherCaptureMode {
+    pub const ALL: &'static [Self] = &[Self::RoundRobin, Self::OnDemand, Self::Live];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitcherDockPosition {
+    #[default]
+    Hidden,
+    Bottom,
+    Left,
+}
+
+impl SwitcherDockPosition {
+    pub const ALL: &'static [Self] = &[Self::Hidden, Self::Bottom, Self::Left];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitcherTileSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl SwitcherTileSize {
+    pub const ALL: &'static [Self] = &[Self::Small, Self::Medium, Self::Large];
+
+    pub fn dimensions(self) -> [f32; 2] {
+        match self {
+            Self::Small => [144.0, 81.0],
+            Self::Medium => [200.0, 112.0],
+            Self::Large => [264.0, 148.0],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SwitcherConfig {
+    pub capture_mode: SwitcherCaptureMode,
+    pub dock_position: SwitcherDockPosition,
+    pub tile_size: SwitcherTileSize,
+    pub auto_close_popup_on_select: bool,
+    pub pause_while_recording: bool,
+    pub round_robin_interval_ms: u64,
+    pub probe_timeout_ms: u64,
+    pub warmup_frames: u32,
+    pub max_probe_width: u32,
+    pub live_preview_fps: u32,
+    pub max_live_streams: usize,
+    pub show_device_resolution: bool,
+    pub show_hotkey_numbers: bool,
+    pub show_last_updated_age: bool,
+}
+
+impl Default for SwitcherConfig {
+    fn default() -> Self {
+        Self {
+            capture_mode: SwitcherCaptureMode::RoundRobin,
+            dock_position: SwitcherDockPosition::Hidden,
+            tile_size: SwitcherTileSize::Medium,
+            auto_close_popup_on_select: true,
+            pause_while_recording: true,
+            round_robin_interval_ms: 2500,
+            probe_timeout_ms: 1500,
+            warmup_frames: 3,
+            max_probe_width: 640,
+            live_preview_fps: 5,
+            max_live_streams: 4,
+            show_device_resolution: true,
+            show_hotkey_numbers: true,
+            show_last_updated_age: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppConfig {
@@ -712,6 +799,7 @@ pub struct AppConfig {
     pub recording: RecordingConfig,
     pub snapshot: SnapshotConfig,
     pub background: BackgroundConfig,
+    pub switcher: SwitcherConfig,
     pub hotkeys: HotkeysConfig,
 }
 
@@ -853,6 +941,15 @@ impl AppConfig {
         {
             self.background.background_image_path = None;
         }
+
+        // [switcher]
+        self.switcher.round_robin_interval_ms =
+            self.switcher.round_robin_interval_ms.clamp(500, 30000);
+        self.switcher.probe_timeout_ms = self.switcher.probe_timeout_ms.clamp(300, 5000);
+        self.switcher.warmup_frames = self.switcher.warmup_frames.clamp(1, 10);
+        self.switcher.max_probe_width = self.switcher.max_probe_width.clamp(160, 1280);
+        self.switcher.live_preview_fps = self.switcher.live_preview_fps.clamp(1, 15);
+        self.switcher.max_live_streams = self.switcher.max_live_streams.clamp(1, 8);
 
         // [hotkeys]
         self.hotkeys.validate_and_normalize();
@@ -1179,6 +1276,43 @@ ui_scale = 1.25
 
         let toml_str = cfg.to_toml_string().expect("serialize");
         let reparsed = AppConfig::from_toml_str(&toml_str).expect("reparse");
+        assert_eq!(cfg, reparsed);
+    }
+
+    #[test]
+    fn switcher_toml_roundtrip_legacy_compat_and_clamping() {
+        let legacy_toml = r#"
+[general]
+language = "en"
+"#;
+        let parsed_legacy = AppConfig::from_toml_str(legacy_toml).expect("parse legacy TOML");
+        assert_eq!(parsed_legacy.switcher, SwitcherConfig::default());
+        assert_eq!(parsed_legacy.hotkeys.toggle_switcher, "Ctrl+Space");
+        assert_eq!(parsed_legacy.hotkeys.toggle_switcher_dock, "Ctrl+Shift+S");
+
+        let mut cfg = AppConfig::default();
+        cfg.switcher.capture_mode = SwitcherCaptureMode::Live;
+        cfg.switcher.dock_position = SwitcherDockPosition::Bottom;
+        cfg.switcher.tile_size = SwitcherTileSize::Large;
+        cfg.switcher.auto_close_popup_on_select = false;
+        cfg.switcher.pause_while_recording = false;
+        cfg.switcher.round_robin_interval_ms = 10;
+        cfg.switcher.probe_timeout_ms = 99999;
+        cfg.switcher.warmup_frames = 0;
+        cfg.switcher.max_probe_width = 9999;
+        cfg.switcher.live_preview_fps = 60;
+        cfg.switcher.max_live_streams = 99;
+        cfg.validate_and_clamp();
+
+        assert_eq!(cfg.switcher.round_robin_interval_ms, 500);
+        assert_eq!(cfg.switcher.probe_timeout_ms, 5000);
+        assert_eq!(cfg.switcher.warmup_frames, 1);
+        assert_eq!(cfg.switcher.max_probe_width, 1280);
+        assert_eq!(cfg.switcher.live_preview_fps, 15);
+        assert_eq!(cfg.switcher.max_live_streams, 8);
+
+        let serialized = cfg.to_toml_string().expect("serialize");
+        let reparsed = AppConfig::from_toml_str(&serialized).expect("reparse");
         assert_eq!(cfg, reparsed);
     }
 }

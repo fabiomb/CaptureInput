@@ -430,6 +430,8 @@ pub struct HotkeysConfig {
     pub toggle_settings: String,
     pub toggle_osd: String,
     pub toggle_background_mask: String,
+    pub toggle_switcher: String,
+    pub toggle_switcher_dock: String,
     pub quick_switch_1: String,
     pub quick_switch_2: String,
     pub quick_switch_3: String,
@@ -456,6 +458,8 @@ impl Default for HotkeysConfig {
             toggle_settings: "Ctrl+Comma".into(),
             toggle_osd: "F3".into(),
             toggle_background_mask: "Ctrl+B".into(),
+            toggle_switcher: "Ctrl+Space".into(),
+            toggle_switcher_dock: "Ctrl+Shift+S".into(),
             quick_switch_1: "Ctrl+1".into(),
             quick_switch_2: "Ctrl+2".into(),
             quick_switch_3: "Ctrl+3".into(),
@@ -488,6 +492,8 @@ impl HotkeysConfig {
                 &mut self.toggle_background_mask,
                 &def.toggle_background_mask,
             ),
+            (&mut self.toggle_switcher, &def.toggle_switcher),
+            (&mut self.toggle_switcher_dock, &def.toggle_switcher_dock),
             (&mut self.quick_switch_1, &def.quick_switch_1),
             (&mut self.quick_switch_2, &def.quick_switch_2),
             (&mut self.quick_switch_3, &def.quick_switch_3),
@@ -499,7 +505,9 @@ impl HotkeysConfig {
             (&mut self.quick_switch_9, &def.quick_switch_9),
         ];
         for (slot, fallback) in pairs {
-            if let Some(parsed) = HotkeyCombo::parse(slot) {
+            if slot.trim().eq_ignore_ascii_case("none") {
+                *slot = "None".to_string();
+            } else if let Some(parsed) = HotkeyCombo::parse(slot) {
                 *slot = parsed.to_string();
             } else {
                 *slot = fallback.clone();
