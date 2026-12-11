@@ -13,7 +13,7 @@ use crate::segmentation::{
     AiPackStatus, BackgroundCapabilities, BackgroundEngineState, BenchmarkResult,
 };
 use crate::ui::i18n::{Strings, tr};
-use crate::ui::icons::{IconKind, icon_button};
+use crate::ui::icons::{IconKind, draw_icon, icon_button};
 use crate::ui::switcher::{capture_mode_label, dock_position_label, tile_size_label};
 use crate::ui::{SettingsTab, UiActions};
 use crate::video::{HardwareControlKind, HardwareControlState, VideoDeviceInfo, VideoMode};
@@ -69,40 +69,43 @@ pub fn draw_settings_panel(
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| match state.active_tab {
-            SettingsTab::Source => draw_tab_source(
-                ui,
-                s,
-                cfg,
-                video_devices,
-                active_video_id,
-                active_video_mode,
-                actions,
-            ),
-            SettingsTab::CameraImage => draw_tab_camera_image(ui, s, cfg, hw_controls, actions),
-            SettingsTab::View => draw_tab_view(ui, s, cfg, actions),
-            SettingsTab::Audio => draw_tab_audio(
-                ui,
-                s,
-                cfg,
-                audio_input_devices,
-                audio_output_devices,
-                paired_audio_id,
-                actions,
-            ),
-            SettingsTab::Recording => draw_tab_recording(ui, s, cfg, actions),
-            SettingsTab::Background => draw_tab_background(
-                ui,
-                s,
-                cfg,
-                bg_caps,
-                bg_state,
-                bg_benchmark,
-                bg_benchmark_running,
-                actions,
-            ),
-            SettingsTab::General => draw_tab_general(ui, s, state, cfg, actions),
-            SettingsTab::About => draw_tab_about(ui, s, actions),
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            match state.active_tab {
+                SettingsTab::Source => draw_tab_source(
+                    ui,
+                    s,
+                    cfg,
+                    video_devices,
+                    active_video_id,
+                    active_video_mode,
+                    actions,
+                ),
+                SettingsTab::CameraImage => draw_tab_camera_image(ui, s, cfg, hw_controls, actions),
+                SettingsTab::View => draw_tab_view(ui, s, cfg, actions),
+                SettingsTab::Audio => draw_tab_audio(
+                    ui,
+                    s,
+                    cfg,
+                    audio_input_devices,
+                    audio_output_devices,
+                    paired_audio_id,
+                    actions,
+                ),
+                SettingsTab::Recording => draw_tab_recording(ui, s, cfg, actions),
+                SettingsTab::Background => draw_tab_background(
+                    ui,
+                    s,
+                    cfg,
+                    bg_caps,
+                    bg_state,
+                    bg_benchmark,
+                    bg_benchmark_running,
+                    actions,
+                ),
+                SettingsTab::General => draw_tab_general(ui, s, state, cfg, actions),
+                SettingsTab::About => draw_tab_about(ui, s, actions),
+            }
         });
 }
 
@@ -135,9 +138,11 @@ fn draw_tab_source(
         .and_then(|id| video_devices.iter().find(|d| d.id == id))
         .map(|d| d.name.as_str())
         .unwrap_or(s.no_device);
+    let combo_w = ui.available_width().clamp(160.0, 310.0);
     egui::ComboBox::from_id_salt("settings_video_dev")
         .selected_text(cur_name)
-        .width(310.0)
+        .width(combo_w)
+        .truncate()
         .show_ui(ui, |ui| {
             if ui
                 .selectable_label(active_video_id.is_none(), s.no_device)
@@ -176,9 +181,11 @@ fn draw_tab_source(
         s.auto.to_string()
     };
 
+    let mode_combo_w = ui.available_width().clamp(160.0, 310.0);
     egui::ComboBox::from_id_salt("settings_video_mode")
         .selected_text(mode_text)
-        .width(310.0)
+        .width(mode_combo_w)
+        .truncate()
         .show_ui(ui, |ui| {
             if ui
                 .selectable_label(cfg.video.preferred_width.is_none(), s.auto)
@@ -2000,7 +2007,7 @@ fn draw_tab_background(
     ui.add_space(6.0);
 
     // 1. Hardware & AI Pack Status Card
-    let (dot_color, status_text) = match &caps.status {
+    let (dot_icon, dot_color, status_text, status_tooltip) = match &caps.status {
         AiPackStatus::ReadyDirectMl => {
             let gpu_name = caps
                 .gpu_adapters
@@ -2009,34 +2016,61 @@ fn draw_tab_background(
                 .or_else(|| caps.gpu_adapters.iter().find(|a| !a.is_software))
                 .map(|a| a.name.as_str())
                 .unwrap_or("DirectML");
+            let short_gpu = truncate_chars(gpu_name, 22);
             let ms_suffix = if bg_state.active && bg_state.last_inference_ms > 0.0 {
-                format!(" · {:.1} ms/frame", bg_state.last_inference_ms)
+                format!(" · {:.1} ms", bg_state.last_inference_ms)
             } else {
                 String::new()
             };
             (
+                IconKind::StatusDotFilled,
                 Color32::from_rgb(65, 200, 95),
-                format!("● {} ({gpu_name}){ms_suffix}", s.bg_status_ready_dml),
+                format!("{} ({short_gpu}){ms_suffix}", s.bg_status_ready_dml),
+                format!("{} ({gpu_name}){ms_suffix}", s.bg_status_ready_dml),
             )
         }
         AiPackStatus::ReadyCpuFallback => (
+            IconKind::StatusDotFilled,
             Color32::from_rgb(230, 185, 50),
-            format!("● {}", s.bg_status_ready_cpu),
+            s.bg_status_ready_cpu.to_string(),
+            s.bg_status_ready_cpu.to_string(),
         ),
         AiPackStatus::NotInstalled => (
+            IconKind::StatusDotHollow,
             Color32::from_gray(165),
-            format!("○ {}", s.bg_status_not_installed),
+            s.bg_status_not_installed.to_string(),
+            s.bg_status_not_installed.to_string(),
         ),
-        AiPackStatus::Error(err) => (Color32::from_rgb(225, 75, 75), format!("● {err}")),
+        AiPackStatus::Error(err) => (
+            IconKind::StatusDotFilled,
+            Color32::from_rgb(225, 75, 75),
+            err.clone(),
+            err.clone(),
+        ),
     };
 
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.colored_label(dot_color, status_text);
+        ui.set_max_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (dot_rect, _) =
+                ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
+            if ui.is_rect_visible(dot_rect) {
+                draw_icon(ui.painter(), dot_rect, dot_icon, dot_color);
+            }
+            let lbl_resp =
+                ui.add(egui::Label::new(egui::RichText::new(&status_text).color(dot_color)).wrap());
+            if status_tooltip != status_text {
+                lbl_resp.on_hover_text(&status_tooltip);
+            }
+        });
         if let Some(ref err) = bg_state.error {
-            ui.colored_label(Color32::from_rgb(235, 95, 95), err);
+            ui.add(
+                egui::Label::new(egui::RichText::new(err).color(Color32::from_rgb(235, 95, 95)))
+                    .wrap(),
+            );
         }
         if caps.status == AiPackStatus::NotInstalled {
-            ui.small(s.bg_ai_pack_hint);
+            ui.add(egui::Label::new(egui::RichText::new(s.bg_ai_pack_hint).small()).wrap());
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -2068,13 +2102,24 @@ fn draw_tab_background(
                         .as_deref()
                         .map(|g| format!(" ({g})"))
                         .unwrap_or_default();
-                    ui.small(format!(
-                        "{} · {}{}: {:.2} ms/frame ({:.1} fps)",
-                        r.model_filename, r.provider, gpu_tag, r.avg_ms, r.theoretical_fps
-                    ));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{} · {}{}: {:.2} ms/frame ({:.1} fps)",
+                                r.model_filename, r.provider, gpu_tag, r.avg_ms, r.theoretical_fps
+                            ))
+                            .small(),
+                        )
+                        .wrap(),
+                    );
                 }
                 Err(e) => {
-                    ui.colored_label(Color32::from_rgb(235, 95, 95), e);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(e).color(Color32::from_rgb(235, 95, 95)),
+                        )
+                        .wrap(),
+                    );
                 }
             }
         }
@@ -2094,7 +2139,7 @@ fn draw_tab_background(
         actions.save_config_now = true;
     }
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .checkbox(&mut cfg.background.apply_to_preview, s.bg_apply_preview)
             .changed()
@@ -2111,11 +2156,14 @@ fn draw_tab_background(
 
     ui.horizontal(|ui| {
         ui.label(s.bg_recording_sync);
+        let cw = ui.available_width().clamp(110.0, 185.0);
         egui::ComboBox::from_id_salt("bg_rec_sync")
             .selected_text(match cfg.background.recording_sync_mode {
                 MaskSyncMode::SyncExact => "SyncExact (0 desync)",
                 MaskSyncMode::AsyncLatest => "AsyncLatest",
             })
+            .width(cw)
+            .truncate()
             .show_ui(ui, |ui| {
                 for (m, lbl) in [
                     (MaskSyncMode::SyncExact, "SyncExact (0 desync)"),
@@ -2146,9 +2194,11 @@ fn draw_tab_background(
     };
     ui.horizontal(|ui| {
         ui.label(s.bg_engine);
+        let cw = ui.available_width().clamp(110.0, 195.0);
         egui::ComboBox::from_id_salt("bg_engine")
             .selected_text(engine_label(cfg.background.engine))
-            .width(210.0)
+            .width(cw)
+            .truncate()
             .show_ui(ui, |ui| {
                 for e in [
                     BackgroundEngine::Auto,
@@ -2180,11 +2230,14 @@ fn draw_tab_background(
             .find(|a| a.device_id == cfg.background.directml_device_id)
             .map(|a| a.label())
             .unwrap_or_else(|| format!("GPU {}", cfg.background.directml_device_id));
+        let short_gpu_label = truncate_chars(&cur_gpu, 24);
         ui.horizontal(|ui| {
             ui.label(s.bg_gpu_adapter);
-            egui::ComboBox::from_id_salt("bg_gpu_adapter")
-                .selected_text(cur_gpu)
-                .width(230.0)
+            let cw = ui.available_width().clamp(110.0, 195.0);
+            let combo_resp = egui::ComboBox::from_id_salt("bg_gpu_adapter")
+                .selected_text(short_gpu_label)
+                .width(cw)
+                .truncate()
                 .show_ui(ui, |ui| {
                     for adapter in &caps.gpu_adapters {
                         if ui
@@ -2200,6 +2253,7 @@ fn draw_tab_background(
                         }
                     }
                 });
+            combo_resp.response.on_hover_text(&cur_gpu);
         });
     }
 
@@ -2213,11 +2267,14 @@ fn draw_tab_background(
             .as_deref()
             .unwrap_or(s.bg_model_auto)
             .to_string();
+        let short_model = truncate_chars(&cur_model, 24);
         ui.horizontal(|ui| {
             ui.label(s.bg_model_onnx);
-            egui::ComboBox::from_id_salt("bg_model_onnx")
-                .selected_text(cur_model)
-                .width(220.0)
+            let cw = ui.available_width().clamp(110.0, 195.0);
+            let combo_resp = egui::ComboBox::from_id_salt("bg_model_onnx")
+                .selected_text(short_model)
+                .width(cw)
+                .truncate()
                 .show_ui(ui, |ui| {
                     if ui
                         .selectable_label(cfg.background.model_filename.is_none(), s.bg_model_auto)
@@ -2238,6 +2295,7 @@ fn draw_tab_background(
                         }
                     }
                 });
+            combo_resp.response.on_hover_text(&cur_model);
         });
 
         slider_with_reset(
@@ -2271,9 +2329,11 @@ fn draw_tab_background(
     };
     ui.horizontal(|ui| {
         ui.label(s.bg_output_mode);
+        let cw = ui.available_width().clamp(110.0, 195.0);
         egui::ComboBox::from_id_salt("bg_output_mode")
             .selected_text(output_label(cfg.background.output_mode))
-            .width(220.0)
+            .width(cw)
+            .truncate()
             .show_ui(ui, |ui| {
                 for m in [
                     BackgroundOutputMode::SolidColor,
@@ -2303,9 +2363,11 @@ fn draw_tab_background(
     };
     ui.horizontal(|ui| {
         ui.label(s.bg_preview_view);
+        let cw = ui.available_width().clamp(110.0, 195.0);
         egui::ComboBox::from_id_salt("bg_preview_mode")
             .selected_text(preview_label(cfg.background.preview_mode))
-            .width(200.0)
+            .width(cw)
+            .truncate()
             .show_ui(ui, |ui| {
                 for m in [
                     BackgroundPreviewMode::MatchOutput,
@@ -2490,6 +2552,16 @@ fn draw_tab_background(
         .changed()
     {
         actions.save_config_now = true;
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
     }
 }
 

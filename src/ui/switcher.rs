@@ -5,7 +5,7 @@ use crate::config::{
 use crate::recorder::RecorderStats;
 use crate::ui::UiActions;
 use crate::ui::i18n::{Strings, tr};
-use crate::ui::icons::{IconKind, icon_button};
+use crate::ui::icons::{IconKind, draw_icon, icon_button};
 use crate::video::switcher::{SwitcherStateSnapshot, TileSnapshot, TileStatus};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -369,14 +369,12 @@ fn draw_switcher_header(
         s.switcher_idle.to_string()
     };
 
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(s.switcher_title);
-
-        let mode_col = match snap.capture_mode {
-            SwitcherCaptureMode::RoundRobin => Color32::from_rgb(55, 130, 210),
-            SwitcherCaptureMode::OnDemand => Color32::from_rgb(100, 115, 135),
-            SwitcherCaptureMode::Live => Color32::from_rgb(38, 175, 115),
-        };
+    let mode_col = match snap.capture_mode {
+        SwitcherCaptureMode::RoundRobin => Color32::from_rgb(55, 130, 210),
+        SwitcherCaptureMode::OnDemand => Color32::from_rgb(100, 115, 135),
+        SwitcherCaptureMode::Live => Color32::from_rgb(38, 175, 115),
+    };
+    let draw_mode_pill = |ui: &mut egui::Ui| {
         egui::Frame::new()
             .fill(mode_col)
             .corner_radius(CornerRadius::same(4))
@@ -388,15 +386,54 @@ fn draw_switcher_header(
                         .color(Color32::WHITE),
                 );
             });
-
+    };
+    let draw_status = |ui: &mut egui::Ui, txt: &str| {
         if snap.paused_for_recording {
-            ui.colored_label(Color32::from_rgb(240, 185, 60), status_text);
+            ui.colored_label(Color32::from_rgb(240, 185, 60), txt);
         } else {
-            ui.weak(status_text);
+            ui.weak(txt);
         }
+    };
+
+    if !in_popup && cfg.switcher.dock_position == SwitcherDockPosition::Left {
+        ui.horizontal(|ui| {
+            ui.strong(truncate_name(s.switcher_title, 16));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, IconKind::CloseX, None, false, None, None)
+                    .on_hover_text(s.switcher_close)
+                    .clicked()
+                {
+                    *close_clicked = true;
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            draw_mode_pill(ui);
+            if icon_button(ui, IconKind::Refresh, None, false, None, None)
+                .on_hover_text(s.switcher_refresh)
+                .clicked()
+            {
+                actions.refresh_switcher_previews = true;
+            }
+            if ui.button("Bottom").clicked() {
+                cfg.switcher.dock_position = SwitcherDockPosition::Bottom;
+                actions.save_config_now = true;
+            }
+            draw_status(ui, &status_text);
+        });
+        return;
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(s.switcher_title);
+        draw_mode_pill(ui);
+        draw_status(ui, &status_text);
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("✕").on_hover_text(s.switcher_close).clicked() {
+            if icon_button(ui, IconKind::CloseX, None, false, None, None)
+                .on_hover_text(s.switcher_close)
+                .clicked()
+            {
                 *close_clicked = true;
             }
 
@@ -556,6 +593,7 @@ fn draw_switcher_tile(
             painter,
             Pos2::new(img_rect.left() + 5.0, img_rect.top() + 5.0),
             egui::Align2::LEFT_TOP,
+            None,
             &format!("[{}]", idx + 1),
             Color32::from_rgba_unmultiplied(10, 12, 16, 200),
             Color32::WHITE,
@@ -568,6 +606,7 @@ fn draw_switcher_tile(
             painter,
             Pos2::new(img_rect.left() + 5.0, img_rect.bottom() - 5.0),
             egui::Align2::LEFT_BOTTOM,
+            None,
             s.switcher_active_badge,
             Color32::from_rgb(24, 168, 118),
             Color32::WHITE,
@@ -576,15 +615,17 @@ fn draw_switcher_tile(
 
     // Top-right status badge
     let now = Instant::now();
-    let badge: Option<(String, Color32)> = if tile.is_scanning {
+    let badge: Option<(Option<IconKind>, String, Color32)> = if tile.is_scanning {
         Some((
-            format!("⟳ {}", s.switcher_scanning_badge),
+            Some(IconKind::Refresh),
+            s.switcher_scanning_badge.to_string(),
             Color32::from_rgb(45, 115, 200),
         ))
     } else {
         match &tile.status {
             TileStatus::Live => Some((
-                format!("● {}", s.switcher_live_badge),
+                Some(IconKind::StatusDotFilled),
+                s.switcher_live_badge.to_string(),
                 Color32::from_rgb(26, 155, 95),
             )),
             TileStatus::Ready => {
@@ -594,7 +635,8 @@ fn draw_switcher_tile(
                         .map(|t| now.saturating_duration_since(t).as_secs())
                         .unwrap_or(0);
                     Some((
-                        format!("↻ {secs}s"),
+                        Some(IconKind::Refresh),
+                        format!("{secs}s"),
                         Color32::from_rgba_unmultiplied(28, 34, 44, 210),
                     ))
                 } else {
@@ -602,26 +644,34 @@ fn draw_switcher_tile(
                 }
             }
             TileStatus::PausedRecording => Some((
-                format!("⏸ {}", s.switcher_paused_rec),
+                Some(IconKind::PauseBars),
+                s.switcher_paused_rec.to_string(),
                 Color32::from_rgb(175, 120, 28),
             )),
             TileStatus::Busy => Some((
-                format!("⚠ {}", s.switcher_busy_badge),
+                Some(IconKind::WarningTriangle),
+                s.switcher_busy_badge.to_string(),
                 Color32::from_rgb(185, 88, 28),
             )),
             TileStatus::NoSignal => Some((
-                format!("○ {}", s.switcher_no_signal_badge),
+                Some(IconKind::StatusDotHollow),
+                s.switcher_no_signal_badge.to_string(),
                 Color32::from_rgb(145, 42, 42),
             )),
-            TileStatus::Error(_) => Some(("⚠ ERR".to_string(), Color32::from_rgb(165, 36, 36))),
+            TileStatus::Error(_) => Some((
+                Some(IconKind::WarningTriangle),
+                "ERR".to_string(),
+                Color32::from_rgb(165, 36, 36),
+            )),
             TileStatus::Idle | TileStatus::Scanning => None,
         }
     };
-    if let Some((txt, bg)) = badge {
+    if let Some((icon, txt, bg)) = badge {
         draw_pill(
             painter,
             Pos2::new(img_rect.right() - 5.0, img_rect.top() + 5.0),
             egui::Align2::RIGHT_TOP,
+            icon,
             &txt,
             bg,
             Color32::WHITE,
@@ -676,16 +726,42 @@ fn draw_pill(
     painter: &egui::Painter,
     anchor_pos: Pos2,
     align: egui::Align2,
+    icon: Option<IconKind>,
     text: &str,
     bg: Color32,
     fg: Color32,
 ) {
     let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(10.5), fg);
     let pad = Vec2::new(5.0, 2.0);
-    let size = galley.size() + pad * 2.0;
+    let icon_sz = 10.0;
+    let icon_gap = if icon.is_some() { 4.0 } else { 0.0 };
+    let icon_w = if icon.is_some() {
+        icon_sz + icon_gap
+    } else {
+        0.0
+    };
+    let content_h = galley
+        .size()
+        .y
+        .max(if icon.is_some() { icon_sz } else { 0.0 });
+    let size = Vec2::new(icon_w + galley.size().x, content_h) + pad * 2.0;
     let rect = align.anchor_size(anchor_pos, size);
     painter.rect_filled(rect, CornerRadius::same(4), bg);
-    painter.galley(rect.min + pad, galley, fg);
+    if let Some(kind) = icon {
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + pad.x, rect.center().y - icon_sz * 0.5),
+            Vec2::splat(icon_sz),
+        );
+        draw_icon(painter, icon_rect, kind, fg);
+    }
+    painter.galley(
+        Pos2::new(
+            rect.left() + pad.x + icon_w,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
 }
 
 fn fit_rect_inside(container: Rect, content_size: Vec2) -> Rect {

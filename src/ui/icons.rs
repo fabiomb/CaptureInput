@@ -17,6 +17,11 @@ pub enum IconKind {
     StopSquare,
     PersonMask,
     SwitcherGrid,
+    CloseX,
+    StatusDotFilled,
+    StatusDotHollow,
+    PauseBars,
+    WarningTriangle,
 }
 
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Color32) {
@@ -244,6 +249,54 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Col
                 let cell_rect = Rect::from_min_size(c + off, Vec2::splat(cell));
                 painter.rect_stroke(cell_rect, 1.2, stroke, egui::StrokeKind::Inside);
             }
+        }
+        IconKind::CloseX => {
+            let d = r * 0.68;
+            painter.line_segment(
+                [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+                stroke,
+            );
+        }
+        IconKind::StatusDotFilled => {
+            painter.circle_filled(c, r * 0.62, color);
+        }
+        IconKind::StatusDotHollow => {
+            painter.circle_stroke(c, r * 0.58, stroke);
+        }
+        IconKind::PauseBars => {
+            let bar_w = (r * 0.34).max(1.5);
+            let bar_h = r * 1.25;
+            let gap = r * 0.22;
+            let left = Rect::from_min_size(
+                Pos2::new(c.x - gap - bar_w, c.y - bar_h * 0.5),
+                Vec2::new(bar_w, bar_h),
+            );
+            let right = Rect::from_min_size(
+                Pos2::new(c.x + gap, c.y - bar_h * 0.5),
+                Vec2::new(bar_w, bar_h),
+            );
+            painter.rect_filled(left, 0.5, color);
+            painter.rect_filled(right, 0.5, color);
+        }
+        IconKind::WarningTriangle => {
+            let top = Pos2::new(c.x, c.y - r * 0.80);
+            let bl = Pos2::new(c.x - r * 0.85, c.y + r * 0.72);
+            let br = Pos2::new(c.x + r * 0.85, c.y + r * 0.72);
+            painter.line_segment([top, bl], stroke);
+            painter.line_segment([bl, br], stroke);
+            painter.line_segment([br, top], stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - r * 0.28),
+                    Pos2::new(c.x, c.y + r * 0.18),
+                ],
+                stroke,
+            );
+            painter.circle_filled(Pos2::new(c.x, c.y + r * 0.45), (r * 0.14).max(1.0), color);
         }
     }
 }
