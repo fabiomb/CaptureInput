@@ -4,6 +4,8 @@ A fast, portable, single-executable Windows 10/11 viewer and MP4 recorder for US
 
 Zero installer. Zero external runtime DLLs. Zero bundled FFmpeg.
 
+![CaptureInput main interface with Visual Input Switcher](img/CaptureInput.png)
+
 ---
 
 ## Quick Start
@@ -80,6 +82,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\fetch-ai-pack.ps1 -OutDir .\t
 ```
 
 Or open **Settings → Background → Open `ai/` Folder** and place `onnxruntime.dll` + `models/*.onnx` inside `ai\`.
+
+![CaptureInput AI Background Mask green screen preview](img/mask.jpg)
 
 ---
 
